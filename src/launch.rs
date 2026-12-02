@@ -1081,14 +1081,24 @@ pub fn prepare_launch_with(
         )?),
         None => None,
     };
+    // Without mods, the manifest's Doorstop options are spoken in the generation of the proxy the
+    // game will load: a shared Doorstop 3 proxy takes its own names ([`doorstop::translate_args`]).
+    let manifest_args = match loader_in_front(&game_root, &game_files)?.1 {
+        Some((rel, bytes)) if through_doorstop => {
+            let generation = doorstop::generation(&bytes).unwrap_or(doorstop::Generation::V4);
+            doorstop::translate_args(&m.launch.args, generation)
+                .ok_or_else(|| LauncherError::new(codes::SHARED_LOADER_CHANGED).with("file", rel))?
+        }
+        _ => m.launch.args.clone(),
+    };
     let (own, doorstop_opts) = match &with_mods {
         Some((opts, _)) => (without_doorstop_options(&m.launch.args), opts.clone()),
-        None => (m.launch.args.clone(), Vec::new()),
+        None => (manifest_args.clone(), Vec::new()),
     };
     let pins_for = if with_mods.is_some() {
         &doorstop_opts
     } else {
-        &m.launch.args
+        &manifest_args
     };
     let mut args = own
         .iter()
@@ -1330,6 +1340,31 @@ fn sandbox_layout(
     Ok(named.then(|| plain(&granted)))
 }
 
+/// A loader proxy's name (ledger-relative) and the bytes read from it.
+type ProxyRead = (String, Vec<u8>);
+
+/// The loader proxy the game will load: the first of the ledger's loader proxies (ours or a
+/// shared one, never a kept one) that is still a readable file, as (the first one's name, what
+/// was read: its name and bytes).
+fn loader_in_front(
+    game_root: &Path,
+    game_files: &[LedgerGameFile],
+) -> Result<(String, Option<ProxyRead>)> {
+    let proxies: Vec<&LedgerGameFile> = game_files
+        .iter()
+        .filter(|g| is_loader_proxy(&g.rel) && g.action != GameAction::KeepExisting)
+        .collect();
+    let first = proxies.first().map(|g| g.rel.clone()).unwrap_or_default();
+    for g in &proxies {
+        if let Some(p) = existing_target(game_root, &checked_rel(&g.rel)?)?
+            && let Some(bytes) = doorstop::read_proxy(&p)
+        {
+            return Ok((first, Some((g.rel.clone(), bytes))));
+        }
+    }
+    Ok((first, None))
+}
+
 /// A Play with mods' Doorstop options and its `chain.ini`, for the proxy beside the game now: the
 /// first loader proxy of the install still there (ours, shared, or relinked by their manager).
 /// One that cannot start this chain is `shared-loader-changed`, as for any Play.
@@ -1341,23 +1376,10 @@ fn doorstop_with_mods(
     game_files: &[LedgerGameFile],
     exe_machine: Option<u16>,
 ) -> Result<(Vec<String>, String)> {
-    let proxies: Vec<&LedgerGameFile> = game_files
-        .iter()
-        .filter(|g| is_loader_proxy(&g.rel) && g.action != GameAction::KeepExisting)
-        .collect();
     let changed = |rel: &str| LauncherError::new(codes::SHARED_LOADER_CHANGED).with("file", rel);
-    let mut now = None;
-    for g in &proxies {
-        if let Some(p) = existing_target(game_root, &checked_rel(&g.rel)?)?
-            && let Some(bytes) = doorstop::read_proxy(&p)
-        {
-            now = Some((g.rel.clone(), bytes));
-            break;
-        }
-    }
-    let first = proxies.first().map(|g| g.rel.as_str()).unwrap_or_default();
+    let (first, now) = loader_in_front(game_root, game_files)?;
     let Some((rel, bytes)) = now else {
-        return Err(changed(first));
+        return Err(changed(&first));
     };
     let generation = match doorstop::generation(&bytes) {
         Some(g) if w.served_by(&bytes, exe_machine) => g,

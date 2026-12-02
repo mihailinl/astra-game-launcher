@@ -924,7 +924,10 @@ to = "${astra_pack_inbox}/"
   removed, and Play checks again that the one there then still does the job rather than pinning
   its digest, since the mod manager that owns it (r2modman, Thunderstore Mod Manager) relinks it
   whenever it likes (the same holds for a `reuse-known-proxy` loader, one that was there before
-  us with our very bytes). Gone: `needs-reinstall`, and installing again adds ours. Still there
+  us with our very bytes). A Doorstop 3 proxy (Thunderstore's BepInExPack 5.4.2100) is shared
+  too: a plain Play speaks the manifest's options in its generation (`--doorstop-enable`,
+  `--doorstop-target`), and a manifest with a CLR option, which Doorstop 3 lacks, is not shared
+  with it. Gone: `needs-reinstall`, and installing again adds ours. Still there
   and no longer able: `shared-loader-changed` (installing again would answer `foreign-loader`,
   so Play does not send the person there). r2modman and Gale copy their profile's proxy and
   `doorstop_config.ini` over the ones WE added at every modded start, and ReShade saves the

@@ -14,6 +14,11 @@
 //!
 //! [`stands_in`] decides when that holds, from the bytes alone: no brand, version or digest
 //! list, because the question is whether THIS file honours THESE options in THIS process.
+//!
+//! A Doorstop 3 proxy (BepInExPack 5.4.2100, most of what r2modman's Lethal Company profiles
+//! pin) is shared too: its options have other names, so a plain Play speaks the manifest's in
+//! the generation of the proxy the game will load ([`translate_args`]); the CLR options have no
+//! Doorstop 3 form, and such a manifest is not shared with it.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -22,10 +27,23 @@ use std::path::Path;
 const V4_ENABLE: &str = "--doorstop-enabled";
 const V3_ENABLE: &str = "--doorstop-enable";
 const V4_TARGET: &str = "--doorstop-target-assembly";
+const V3_TARGET: &str = "--doorstop-target";
+const V4_SEARCH_OVERRIDE: &str = "--doorstop-mono-dll-search-path-override";
+const V3_SEARCH_OVERRIDE: &str = "--doorstop-dll-search-override";
+/// The options both generations have, as (Doorstop 4's spelling, Doorstop 3's): the one table
+/// the manifest's options are translated by ([`translate_args`]) and a Play with mods spells its
+/// own by ([`enable_option`], [`target_option`], [`search_override_option`]). Every other
+/// `--doorstop-*` option (the CLR ones, `boot-config-override`, the Mono debugger's) is Doorstop
+/// 4's alone.
+const SHARED_OPTIONS: &[(&str, &str)] = &[
+    (V4_ENABLE, V3_ENABLE),
+    (V4_TARGET, V3_TARGET),
+    (V4_SEARCH_OVERRIDE, V3_SEARCH_OVERRIDE),
+];
 /// Options that switch Doorstop on: Doorstop 4's, then Doorstop 3's.
 const ENABLE_OPTIONS: &[&str] = &[V4_ENABLE, V3_ENABLE];
 /// Options that name the assembly Doorstop loads: Doorstop 4's, then Doorstop 3's.
-const TARGET_OPTIONS: &[&str] = &[V4_TARGET, "--doorstop-target"];
+const TARGET_OPTIONS: &[&str] = &[V4_TARGET, V3_TARGET];
 const PREFIX: &str = "--doorstop-";
 
 /// A proxy is a small DLL (Doorstop's is ~27 KB). Anything larger is not read: it is not one.
@@ -93,10 +111,58 @@ pub(crate) fn pe_machine_of_file(path: &Path) -> Option<u16> {
     (&pe[..4] == b"PE\0\0").then(|| u16::from_le_bytes([pe[4], pe[5]]))
 }
 
+/// How `generation` spells the option that switches Doorstop on.
+pub(crate) fn enable_option(generation: Generation) -> &'static str {
+    spelled(SHARED_OPTIONS[0], generation)
+}
+
+/// How `generation` spells the option that names the assembly it loads.
+pub(crate) fn target_option(generation: Generation) -> &'static str {
+    spelled(SHARED_OPTIONS[1], generation)
+}
+
+/// How `generation` spells the option that overrides Mono's DLL search path.
+pub(crate) fn search_override_option(generation: Generation) -> &'static str {
+    spelled(SHARED_OPTIONS[2], generation)
+}
+
+fn spelled((v4, v3): (&'static str, &'static str), generation: Generation) -> &'static str {
+    match generation {
+        Generation::V4 => v4,
+        Generation::V3 => v3,
+    }
+}
+
+/// `args`, a launch's arguments (Doorstop 4's spelling, the manifest's), as a proxy of
+/// `generation` takes them: Doorstop 3 gets its own names for the options both have, and `None`
+/// when an option has no form there (the CLR ones). Arguments that are no Doorstop option, and
+/// the values after an option, pass untouched; Doorstop 4's spelling is the identity, and an
+/// option already in Doorstop 3's names stays as it is.
+pub(crate) fn translate_args(args: &[String], generation: Generation) -> Option<Vec<String>> {
+    if generation == Generation::V4 {
+        return Some(args.to_vec());
+    }
+    args.iter()
+        .map(|a| {
+            if !a.to_ascii_lowercase().starts_with(PREFIX) {
+                return Some(a.clone());
+            }
+            let known = SHARED_OPTIONS
+                .iter()
+                .find(|(v4, v3)| a.eq_ignore_ascii_case(v4) || a.eq_ignore_ascii_case(v3))?;
+            Some(spelled(*known, generation).to_owned())
+        })
+        .collect()
+}
+
 /// Whether `bin` is a proxy the game's process can load (`exe_machine`) and that honours every
-/// Doorstop option of `args`.
+/// Doorstop option of `args` (the manifest's spelling: spoken to `bin` in its own generation,
+/// [`translate_args`]).
 pub(crate) fn serves(bin: &[u8], exe_machine: Option<u16>, args: &[String]) -> bool {
-    let Some(opts) = launch_options(args) else {
+    let Some(args) = generation(bin).and_then(|g| translate_args(args, g)) else {
+        return false;
+    };
+    let Some(opts) = launch_options(&args) else {
         return false;
     };
     exe_machine.is_some()
@@ -316,10 +382,12 @@ mod tests {
     }
 
     #[test]
-    fn a_v3_proxy_does_not_understand_v4_options_nor_the_reverse() {
+    fn a_v3_launch_is_not_spoken_to_a_v4_proxy() {
         let v3 = proxy(X64, V3);
         let v4 = proxy(X64, V4);
-        assert!(!stands_in(&v4, &v3, Some(X64), &v4_args()));
+        // A v4 manifest is translated for a v3 proxy; options already in v3's names are not
+        // translated back for a v4 one.
+        assert!(stands_in(&v4, &v3, Some(X64), &v4_args()));
         let v3_args = args(&["--doorstop-enable", "true", "--doorstop-target", "x.dll"]);
         // `--doorstop-target` is a prefix of `--doorstop-target-assembly`: the terminator decides.
         assert!(!stands_in(&v3, &v4, Some(X64), &v3_args));
@@ -458,5 +526,47 @@ mod tests {
         std::fs::write(&p, b"\x7fELF").unwrap();
         assert_eq!(pe_machine_of_file(&p), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_options_are_spoken_in_the_proxys_generation() {
+        let mut manifest = v4_args();
+        manifest.extend(args(&[
+            "-batchmode",
+            "--doorstop-mono-dll-search-path-override",
+            "${game}/Managed",
+        ]));
+        assert_eq!(
+            translate_args(&manifest, Generation::V4),
+            Some(manifest.clone())
+        );
+        assert_eq!(
+            translate_args(&manifest, Generation::V3),
+            Some(args(&[
+                "--doorstop-enable",
+                "true",
+                "--doorstop-target",
+                "${profile}/BepInEx/core/BepInEx.Preloader.dll",
+                "-batchmode",
+                "--doorstop-dll-search-override",
+                "${game}/Managed",
+            ]))
+        );
+        let mut clr = v4_args();
+        clr.extend(args(&["--doorstop-clr-corlib-dir", "x"]));
+        assert_eq!(translate_args(&clr, Generation::V3), None);
+        assert!(translate_args(&clr, Generation::V4).is_some());
+    }
+
+    #[test]
+    fn a_v3_proxy_stands_in_for_ours_on_a_v4_manifest_but_not_a_stranger() {
+        let ours = proxy(X64, V4);
+        assert!(stands_in(&ours, &proxy(X64, V3), Some(X64), &v4_args()));
+        assert!(!stands_in(&ours, &proxy(X64, &[]), Some(X64), &v4_args()));
+        assert!(!stands_in(&ours, &proxy(0x014C, V3), Some(X64), &v4_args()));
+        let mut clr = v4_args();
+        clr.extend(args(&["--doorstop-clr-corlib-dir", "x"]));
+        let ours_clr = proxy(X64, &[V4[0], V4[1], "--doorstop-clr-corlib-dir"]);
+        assert!(!stands_in(&ours_clr, &proxy(X64, V3), Some(X64), &clr));
     }
 }

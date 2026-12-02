@@ -407,9 +407,19 @@ fn a_doorstop_3_proxy_their_manager_relinked_gets_doorstop_3_options() {
     let v3 = pe_with_options(X64, V3_ALL, b"doorstop 3");
     write(&w.game().join("winhttp.dll"), &v3);
 
-    // Astra alone cannot start through it (as in 0.3.2) …
+    // Astra alone starts through it too, the manifest's options in Doorstop 3's names …
     w.choose(ChoiceKind::Without, None);
-    assert_eq!(w.play().unwrap_err().code, codes::SHARED_LOADER_CHANGED);
+    let alone = w.play().unwrap();
+    assert!(
+        alone.args.iter().any(|a| a == "--doorstop-enable"),
+        "{:?}",
+        alone.args
+    );
+    assert!(
+        !alone.args.iter().any(|a| a == "--doorstop-enabled"),
+        "{:?}",
+        alone.args
+    );
     // … but their own BepInEx can: Doorstop 3's spelling, no Doorstop 4 pins.
     w.choose(ChoiceKind::With, Some(&theirs));
     let p = w.play().unwrap();
