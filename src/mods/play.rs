@@ -40,7 +40,7 @@ use super::{
     Budget, Candidate, ChoiceKind, ChoiceSource, LoaderKind, ModManager, ModsDecl, ModsEnv,
     ModsLoader, Placed, Unplayable, discover, judge, read_choice_file,
 };
-use crate::doorstop::{self, Generation};
+use crate::doorstop::{self, Generation, enable_option, search_override_option, target_option};
 use crate::error::{LauncherError, Result, codes};
 use crate::game::{GameTarget, Platform};
 use crate::ledger::Ledger;
@@ -416,11 +416,12 @@ impl WithMods {
         match generation {
             Generation::V4 => {
                 a.extend(
-                    ["--doorstop-enabled", "true", "--doorstop-target-assembly"].map(String::from),
+                    [enable_option(generation), "true", target_option(generation)]
+                        .map(String::from),
                 );
                 a.push(chain.to_owned());
                 if !self.search_override.is_empty() {
-                    a.push("--doorstop-mono-dll-search-path-override".to_owned());
+                    a.push(search_override_option(generation).to_owned());
                     a.push(joined(&self.search_override)?);
                 }
                 if let Some((corlib, coreclr)) = &self.clr {
@@ -438,10 +439,13 @@ impl WithMods {
                 if self.clr.is_some() {
                     return Ok(None);
                 }
-                a.extend(["--doorstop-enable", "true", "--doorstop-target"].map(String::from));
+                a.extend(
+                    [enable_option(generation), "true", target_option(generation)]
+                        .map(String::from),
+                );
                 a.push(chain.to_owned());
                 if !self.search_override.is_empty() {
-                    a.push("--doorstop-dll-search-override".to_owned());
+                    a.push(search_override_option(generation).to_owned());
                     a.push(joined(&self.search_override)?);
                 }
             }

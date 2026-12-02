@@ -145,6 +145,43 @@ fn another_managers_doorstop_is_shared_and_left_exactly_as_it_was() {
     );
 }
 
+/// BepInExPack 5.4.2100's `winhttp.dll`: a Doorstop 3, which knows only its own option names.
+fn theirs_v3() -> Vec<u8> {
+    pe_with_options(X64, &["--doorstop-enable", "--doorstop-target"], b"3.4.0.0")
+}
+
+#[test]
+fn a_doorstop_3_proxy_is_shared_and_a_plain_play_speaks_its_options() {
+    let w = World::new(true);
+    write(&w.game.join("winhttp.dll"), &theirs_v3());
+    let before = snapshot(w.game.path());
+    let pkg = doorstop_runner(&ours());
+
+    let plan = plan_and_install(&pkg, &w.target(), &w.profile());
+    assert_eq!(plan.game_files[0].action, GameAction::ShareLoader);
+    assert_eq!(snapshot(w.game.path()), before);
+
+    let args = launch(&w).unwrap();
+    let after = |opt: &str| args.iter().position(|a| a == opt).map(|i| &args[i + 1]);
+    assert_eq!(after("--doorstop-enable").map(String::as_str), Some("true"));
+    let target = after("--doorstop-target").expect("{args:?}");
+    assert!(target.contains("BepInEx"), "{args:?}");
+    assert!(
+        !args.iter().any(|a| a == "--doorstop-enabled"
+            || a == "--doorstop-target-assembly"
+            || a.starts_with("--doorstop-mono-debug")),
+        "no Doorstop 4 option name reaches a Doorstop 3: {args:?}"
+    );
+}
+
+#[test]
+fn a_proxy_that_is_no_doorstop_under_that_name_is_still_a_foreign_loader() {
+    let w = World::new(true);
+    write(&w.game.join("winhttp.dll"), b"MZ another loader's proxy");
+    let e = plan_install(&doorstop_runner(&ours()), &w.target(), &w.profile()).unwrap_err();
+    assert_eq!(e.code, codes::FOREIGN_LOADER);
+}
+
 #[test]
 fn the_other_manager_may_update_its_doorstop_and_play_still_works() {
     let w = World::new(true);
@@ -270,11 +307,7 @@ fn ours_overwritten_by_the_other_manager_is_shared_after_an_install() {
 
 #[test]
 fn a_foreign_proxy_that_cannot_do_our_job_is_still_refused() {
-    let cases: [(&str, Vec<u8>); 3] = [
-        (
-            "doorstop 3 does not know doorstop 4's options",
-            pe_with_options(X64, &["--doorstop-enable", "--doorstop-target"], b"3.4"),
-        ),
+    let cases: [(&str, Vec<u8>); 2] = [
         (
             "a 32-bit proxy is not loaded by a 64-bit game",
             pe_with_options(0x014C, DOORSTOP_V4, b"x86"),
