@@ -75,6 +75,7 @@ Every refusal is a `LauncherError { code, params }`; the codes are stable
 | code | from | params | what the person can do |
 |---|---|---|---|
 | `switched-off-loader` | `plan_install`, `install` | `file` (the `doorstop_config.ini`), `target` (as that file writes it) | Another mod loader (BepInEx) in the game folder is switched off, but its settings file still switches it on: installing would bring its mods back on every start of the game. Set `enabled = false` in that file, or delete it, then install again. |
+| `doorstop3-entry-refused` | `prepare_launch` | `reason`, `path` | A shared Doorstop 3 loader cannot be pointed at Astra's entry shim (the manifest's target is outside the profile or is not `BepInEx.Preloader.dll`, or the shim could not be written), so the game is not started without its mods. |
 | `shared-loader-changed` | `prepare_launch` | `file` (the loader proxy) | The mod loader shared with another mod manager was replaced by one that does not take this integration's launch options (it used to be `foreign-loader`). Update that mod manager, or remove its loader and install again. |
 
 `foreign-loader` (`file`) now also comes from `plan_install` / `install` for another Doorstop
@@ -927,7 +928,11 @@ to = "${astra_pack_inbox}/"
   us with our very bytes). A Doorstop 3 proxy (Thunderstore's BepInExPack 5.4.2100) is shared
   too: a plain Play speaks the manifest's options in its generation (`--doorstop-enable`,
   `--doorstop-target`), and a manifest with a CLR option, which Doorstop 3 lacks, is not shared
-  with it. Gone: `needs-reinstall`, and installing again adds ours. Still there
+  with it. A Doorstop 3 host calls `*:Main` of its target, which BepInEx 5.4.23's preloader (a
+  Doorstop 4 build) has not, so a v3 launch is pointed at the entry shim `Astra.Doorstop3Entry.dll`
+  (`assets/doorstop3-entry/`), written beside the preloader in the profile and removed at uninstall;
+  a target outside the profile, or one that is not `BepInEx.Preloader.dll`, is
+  `doorstop3-entry-refused`. Gone: `needs-reinstall`, and installing again adds ours. Still there
   and no longer able: `shared-loader-changed` (installing again would answer `foreign-loader`,
   so Play does not send the person there). r2modman and Gale copy their profile's proxy and
   `doorstop_config.ini` over the ones WE added at every modded start, and ReShade saves the

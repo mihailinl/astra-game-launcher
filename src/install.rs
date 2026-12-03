@@ -417,6 +417,10 @@ pub(crate) fn uninstall_ledger(
 ) -> Result<UninstallReport> {
     let mut report = undo_game(profile, game, game_root, ledger, readd)?;
 
+    // The Doorstop 3 entry shim a Play wrote beside the preloader is in no ledger: it goes first,
+    // so the folder it was in can empty out below.
+    crate::doorstop3_entry::remove(profile, ledger);
+
     // Through each file's folder held open (`safe_dir::remove_in`), never by path: Flathub's
     // Steam may write into `BepInEx`, and a folder it swapped for a link is never deleted
     // through.

@@ -62,6 +62,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::doorstop;
+use crate::doorstop3_entry;
 use crate::engines::EngineSet;
 use crate::error::{LauncherError, Result, codes};
 use crate::game::{GameTarget, Platform};
@@ -1107,6 +1108,15 @@ pub fn prepare_launch_with(
     args.extend(doorstop_opts.iter().cloned());
     for pin in doorstop::session_options(pins_for, &exe_file, foreign_config) {
         args.push(x.expand(&pin)?);
+    }
+    // A Doorstop 3 host runs `*:Main` of its target: a plain Play points it at the entry shim
+    // beside the preloader, which calls the preloader's own entry.
+    if with_mods.is_none()
+        && through_doorstop
+        && let Some((_, bytes)) = loader_in_front(&game_root, &game_files)?.1
+        && let Some(generation) = doorstop::generation(&bytes)
+    {
+        doorstop3_entry::prepare(&profile, &x.profile, generation, &mut args)?;
     }
     // Where `chain.ini` goes, resolved and checked now (a link or a folder in its place, or on
     // the way, is refused here): a refusal there comes before `[[config_writes]]` and the Proton

@@ -37,6 +37,10 @@ pub mod codes {
     /// Play: the loader proxy shared with another mod manager (`file`) was replaced by one that
     /// no longer takes our launch options. Installing again would answer `foreign-loader`.
     pub const SHARED_LOADER_CHANGED: &str = "shared-loader-changed";
+    /// Play: a Doorstop 3 host cannot be pointed at the launcher's entry shim (`reason`:
+    /// `outside-profile`, `not-the-preloader`, `no-target`, `write-failed`; `path`), so the game
+    /// is not started without its mods.
+    pub const DOORSTOP3_ENTRY_REFUSED: &str = "doorstop3-entry-refused";
     /// Plan: a mod loader in the game folder is switched off by its missing proxy, while its
     /// `doorstop_config.ini` (`file`) still switches Doorstop on with a target that exists
     /// (`target`). Adding our proxy would bring its mods back on every plain start of the game.
@@ -297,6 +301,7 @@ pub mod codes {
         VAC_UNCHECKED,
         FOREIGN_LOADER,
         SHARED_LOADER_CHANGED,
+        DOORSTOP3_ENTRY_REFUSED,
         SWITCHED_OFF_LOADER,
         FOREIGN_FILE,
         FOREIGN_LOADER_IN_BACKUP,
@@ -440,6 +445,9 @@ impl LauncherError {
             codes::FOREIGN_LOADER => "another mod loader is installed beside the game",
             codes::SHARED_LOADER_CHANGED => {
                 "the mod loader shared with another mod manager was replaced by one that does not take this integration's launch options; update that mod manager, or remove its loader and install again"
+            }
+            codes::DOORSTOP3_ENTRY_REFUSED => {
+                "the Doorstop 3 loader shared with another mod manager cannot be pointed at Astra's entry file, so the game was not started without its mods"
             }
             codes::SWITCHED_OFF_LOADER => {
                 "another mod loader in the game folder is switched off, but its doorstop_config.ini still switches it on; installing would bring its mods back on every start of the game. Set enabled = false in that file, or delete it, then try again"

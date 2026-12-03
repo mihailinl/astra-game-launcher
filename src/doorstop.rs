@@ -18,7 +18,9 @@
 //! A Doorstop 3 proxy (BepInExPack 5.4.2100, most of what r2modman's Lethal Company profiles
 //! pin) is shared too: its options have other names, so a plain Play speaks the manifest's in
 //! the generation of the proxy the game will load ([`translate_args`]); the CLR options have no
-//! Doorstop 3 form, and such a manifest is not shared with it.
+//! Doorstop 3 form, and such a manifest is not shared with it. A Doorstop 3 host calls `*:Main`
+//! of its target, which BepInEx 5.4.23's preloader (built for Doorstop 4) has not, so a v3 launch
+//! goes through an entry shim ([`crate::doorstop3_entry`]).
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
