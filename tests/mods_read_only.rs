@@ -60,6 +60,8 @@ const WRITES: &[&str] = &[
     // This crate's own writers outside the mods code, each found by
     // `every_writer_of_the_crate_is_a_write_here`; by its module where its name is a common word.
     "prepare_target(",
+    "doorstop3_entry::prepare(",
+    "doorstop3_entry::remove(",
     "write_atomic_as(",
     "remove_exact(",
     "install::install(",

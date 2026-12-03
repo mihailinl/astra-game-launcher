@@ -25,6 +25,7 @@ mod ctx;
 mod detect;
 mod digest;
 mod doorstop;
+mod doorstop3_entry;
 pub mod engines;
 mod error;
 mod fetch;

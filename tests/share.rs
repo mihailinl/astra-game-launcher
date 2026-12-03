@@ -164,14 +164,98 @@ fn a_doorstop_3_proxy_is_shared_and_a_plain_play_speaks_its_options() {
     let args = launch(&w).unwrap();
     let after = |opt: &str| args.iter().position(|a| a == opt).map(|i| &args[i + 1]);
     assert_eq!(after("--doorstop-enable").map(String::as_str), Some("true"));
+    // A Doorstop 3 host runs `*:Main` of its target, which the preloader has not: the entry shim.
     let target = after("--doorstop-target").expect("{args:?}");
-    assert!(target.contains("BepInEx"), "{args:?}");
+    let shim = w.profile().join("BepInEx/core/Astra.Doorstop3Entry.dll");
+    // (The game is a Windows one: the argument is spelled with backslashes.)
+    let target = target.replace('\\', "/");
+    assert!(
+        target.ends_with("/p/BepInEx/core/Astra.Doorstop3Entry.dll"),
+        "{args:?}"
+    );
+    assert_eq!(fs::read(&shim).unwrap().len(), 4608);
+    assert_eq!(sha(&fs::read(&shim).unwrap()), SHIM_SHA256);
+    assert_eq!(
+        snapshot(w.game.path()),
+        before,
+        "the shim is never in the game folder"
+    );
     assert!(
         !args.iter().any(|a| a == "--doorstop-enabled"
             || a == "--doorstop-target-assembly"
             || a.starts_with("--doorstop-mono-debug")),
         "no Doorstop 4 option name reaches a Doorstop 3: {args:?}"
     );
+}
+
+const SHIM_SHA256: &str = "895c1c2558a7a1ebdc5d30063b0a22c5521ec9686c45c6aabf038c9951c001e0";
+
+#[test]
+fn a_doorstop_4_host_is_left_on_the_preloader_and_no_shim_is_written() {
+    let w = World::new(true);
+    plan_and_install(&doorstop_runner(&ours()), &w.target(), &w.profile());
+    let args = launch(&w).unwrap();
+    let i = args
+        .iter()
+        .position(|a| a == "--doorstop-target-assembly")
+        .unwrap();
+    assert!(
+        args[i + 1]
+            .replace('\\', "/")
+            .ends_with("/BepInEx/core/BepInEx.Preloader.dll"),
+        "{args:?}"
+    );
+    assert!(
+        !w.profile()
+            .join("BepInEx/core/Astra.Doorstop3Entry.dll")
+            .exists()
+    );
+}
+
+#[test]
+fn a_doorstop_3_launch_refuses_a_target_outside_the_profile_or_not_the_preloader() {
+    for (why, target) in [
+        ("outside", "${game}/BepInEx/core/BepInEx.Preloader.dll"),
+        ("other file", "${profile}/BepInEx/core/Other.dll"),
+    ] {
+        let w = World::new(true);
+        write(&w.game.join("winhttp.dll"), &theirs_v3());
+        let m =
+            runner_manifest("").replace("${profile}/BepInEx/core/BepInEx.Preloader.dll", target);
+        let pkg = open(&zip(&[
+            E::File(
+                "astra-gi.toml",
+                m.replace(&sha(WINHTTP), &sha(&ours())).as_bytes(),
+            ),
+            E::File("winhttp.dll", &ours()),
+            E::File("doorstop_config.ini", DOORSTOP_INI),
+            E::File("BepInEx/core/BepInEx.Preloader.dll", PRELOADER),
+            E::File("BepInEx/core/BepInEx.dll", CORE_DLL),
+        ]))
+        .unwrap();
+        plan_and_install(&pkg, &w.target(), &w.profile());
+        let e = launch(&w).unwrap_err();
+        assert_eq!(e.code, codes::DOORSTOP3_ENTRY_REFUSED, "{why}");
+        assert!(
+            !w.profile()
+                .join("BepInEx/core/Astra.Doorstop3Entry.dll")
+                .exists(),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn uninstall_removes_the_entry_shim_with_the_profile() {
+    let w = World::new(true);
+    write(&w.game.join("winhttp.dll"), &theirs_v3());
+    plan_and_install(&doorstop_runner(&ours()), &w.target(), &w.profile());
+    launch(&w).unwrap();
+    let shim = w.profile().join("BepInEx/core/Astra.Doorstop3Entry.dll");
+    assert!(shim.exists());
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert!(!shim.exists());
+    assert!(!w.profile().join("BepInEx/core").exists());
 }
 
 #[test]
