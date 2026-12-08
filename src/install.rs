@@ -672,6 +672,8 @@ fn undo_game(
     // A folder the files claimed goes once nothing is left in it; one something stays in keeps a
     // hold naming the integration (`crate::game_folders`).
     game_folders::leave(dirs, ledger);
+    // And the folders our removed `${game_root}` files were in, once empty (0.9.1).
+    game_folders::remove_emptied_parents(dirs, ledger, &report.removed);
 
     // An override that loads a kept proxy stays: under Proton their loader needs it as ours did.
     let (left, restore): (Vec<_>, Vec<_>) = proton_records

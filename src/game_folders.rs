@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use crate::companion_root::{LeftHold, claim_folder, held_by, leave_folder, take_back};
 use crate::error::{LauncherError, Result, codes};
-use crate::game_dirs::{DESTINATION, GameDirs};
+use crate::game_dirs::{DESTINATION, GameDirs, below_game_root};
 use crate::known_loader::{KnownLoader, spelled};
 use crate::ledger::Ledger;
 use crate::paths::make_folders;
@@ -249,6 +249,53 @@ fn remove_empty(dir: &Path) {
         if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
             remove_empty(&p);
             let _ = std::fs::remove_dir(&p);
+        }
+    }
+}
+
+/// Uninstall, once the files are undone and [`leave`] has run: the folders `removed` (recorded
+/// spellings) were in, below `${game_root}` outside the program's folder, go when empty now —
+/// each one's parent in turn, up to the first folder that is not empty, the program's folder, or
+/// `${game_root}` itself (never removed). A claimed folder keeps [`leave`]'s own rule (a hold
+/// inside it is a file, so it stops the walk). Nothing through a link. The ledger does not record
+/// which folders existed before the install, so "empty now" is the rule. Best effort.
+pub(crate) fn remove_emptied_parents(dirs: &GameDirs, ledger: &Ledger, removed: &[String]) {
+    let claimed: Vec<PathBuf> = claimed(
+        dirs,
+        ledger.game_files.iter().map(|g| g.rel.as_str()),
+        community_id(ledger.provenance, &ledger.integration.id),
+    )
+    .iter()
+    .filter_map(|f| on_disk(dirs, f).ok().flatten())
+    .collect();
+    for rel in removed.iter().filter(|r| below_game_root(r)) {
+        let Ok(comps) = GameDirs::checked(rel) else {
+            continue;
+        };
+        // The deepest folder of the file's that is still there (a folder `leave` took is gone).
+        let mut dir = None;
+        for n in (1..comps.len()).rev() {
+            match dirs.existing_target(&comps[..n]) {
+                Ok(Some(d)) => {
+                    dir = Some(d);
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+        let mut cur = dir;
+        while let Some(d) = cur {
+            if d == dirs.root()
+                || d == dirs.exe()
+                || !d.starts_with(dirs.root())
+                || claimed.contains(&d)
+                || !std::fs::symlink_metadata(&d).is_ok_and(|m| m.is_dir())
+                || std::fs::remove_dir(&d).is_err()
+            {
+                break;
+            }
+            cur = d.parent().map(Path::to_path_buf);
         }
     }
 }
