@@ -310,6 +310,8 @@ fn a_shared_doorstop_no_longer_able_is_shared_loader_changed_at_play() {
         let e = launch(&w).unwrap_err();
         assert_eq!(e.code, codes::SHARED_LOADER_CHANGED, "{why}");
         assert_eq!(e.param("file"), Some("winhttp.dll"), "{why}");
+        assert_eq!(e.param("loader"), Some("doorstop"), "{why}");
+        assert!(e.to_string().contains("shared with another mod manager"), "{why}");
         let again = plan_install(&pkg, &w.target(), &w.profile()).unwrap_err();
         assert_eq!(again.code, codes::FOREIGN_LOADER, "{why}");
     }

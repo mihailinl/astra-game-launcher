@@ -76,7 +76,7 @@ Every refusal is a `LauncherError { code, params }`; the codes are stable
 |---|---|---|---|
 | `switched-off-loader` | `plan_install`, `install` | `file` (the `doorstop_config.ini`), `target` (as that file writes it) | Another mod loader (BepInEx) in the game folder is switched off, but its settings file still switches it on: installing would bring its mods back on every start of the game. Set `enabled = false` in that file, or delete it, then install again. |
 | `doorstop3-entry-refused` | `prepare_launch` | `reason`, `path` | A shared Doorstop 3 loader cannot be pointed at Astra's entry shim (the manifest's target is outside the profile or is not `BepInEx.Preloader.dll`, or the shim could not be written), so the game is not started without its mods. |
-| `shared-loader-changed` | `prepare_launch` | `file` (the loader proxy) | The mod loader shared with another mod manager was replaced by one that does not take this integration's launch options (it used to be `foreign-loader`). Update that mod manager, or remove its loader and install again. |
+| `shared-loader-changed` | `prepare_launch` | `file` (the loader proxy), `loader` (`doorstop` or `red4ext`: whose words the refusal speaks in; RED4ext's means the loader beside the program is no longer RED4ext's, or `RED4ext.dll` is gone) | The mod loader shared with another mod manager was replaced by one that does not take this integration's launch options (it used to be `foreign-loader`). Update that mod manager, or remove its loader and install again. |
 
 `foreign-loader` (`file`) now also comes from `plan_install` / `install` for another Doorstop
 beside the game under another name than ours (`version.dll`, `winmm.dll`).

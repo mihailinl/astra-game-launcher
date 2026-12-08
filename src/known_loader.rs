@@ -57,6 +57,16 @@ pub enum KnownLoader {
     Red4ext,
 }
 
+impl KnownLoader {
+    /// The word `shared-loader-changed`'s `loader` parameter carries.
+    pub(crate) fn param(self) -> &'static str {
+        match self {
+            KnownLoader::Doorstop => "doorstop",
+            KnownLoader::Red4ext => "red4ext",
+        }
+    }
+}
+
 /// RED4ext's loader, beside the program.
 const RED4EXT_PROXY: &str = "winmm.dll";
 /// RED4ext itself, below the install folder.

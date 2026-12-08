@@ -988,9 +988,8 @@ pub fn prepare_launch_with(
             // take our options). Not "another loader is installed": the person installed beside
             // that one, and it is the one that changed. Installing again would be refused with
             // `foreign-loader`, so this does not send them there.
-            return Err(
-                LauncherError::new(codes::SHARED_LOADER_CHANGED).with("file", g.rel.clone())
-            );
+            let loader = g.loader.unwrap_or(known_loader::KnownLoader::Doorstop);
+            return Err(shared_loader_changed(&g.rel, loader));
         }
         if relinked_proxy || relinked_known {
             relinked.push((i, GameAction::ShareLoader, now));
@@ -1099,7 +1098,7 @@ pub fn prepare_launch_with(
         Some((rel, bytes)) if through_doorstop => {
             let generation = doorstop::generation(&bytes).unwrap_or(doorstop::Generation::V4);
             doorstop::translate_args(&m.launch.args, generation)
-                .ok_or_else(|| LauncherError::new(codes::SHARED_LOADER_CHANGED).with("file", rel))?
+                .ok_or_else(|| shared_loader_changed(&rel, known_loader::KnownLoader::Doorstop))?
         }
         _ => m.launch.args.clone(),
     };
@@ -1386,6 +1385,14 @@ fn loader_in_front(
     Ok((first, None))
 }
 
+/// `shared-loader-changed` for the loader proxy `file`: `loader` says whose words the refusal
+/// speaks in (Doorstop's launch options, or RED4ext's presence).
+fn shared_loader_changed(file: &str, loader: known_loader::KnownLoader) -> LauncherError {
+    LauncherError::new(codes::SHARED_LOADER_CHANGED)
+        .with("file", file)
+        .with("loader", loader.param())
+}
+
 /// A Play with mods' Doorstop options and its `chain.ini`, for the proxy beside the game now: the
 /// first loader proxy of the install still there (ours, shared, or relinked by their manager).
 /// One that cannot start this chain is `shared-loader-changed`, as for any Play.
@@ -1397,7 +1404,7 @@ fn doorstop_with_mods(
     game_files: &[LedgerGameFile],
     exe_machine: Option<u16>,
 ) -> Result<(Vec<String>, String)> {
-    let changed = |rel: &str| LauncherError::new(codes::SHARED_LOADER_CHANGED).with("file", rel);
+    let changed = |rel: &str| shared_loader_changed(rel, known_loader::KnownLoader::Doorstop);
     let (first, now) = loader_in_front(dirs, game_files)?;
     let Some((rel, bytes)) = now else {
         return Err(changed(&first));
