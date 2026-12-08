@@ -840,10 +840,11 @@ allowed). **Exit 1**: findings. **Exit 2**: a wrong command line or an unreadabl
 report then carries `error: {code, detail}` instead, and nothing was concluded.
 
 A release that uses something this launcher reads and 0.3.1 refuses as it parses the manifest
-(`${astra_pack_inbox}`, `${astra_accessories}`, below) fails `compat` at step 1 with
-`needs-newer-astra` and `params.min_astra`: it must not reach the users of an older Astra, and its
-catalogue entry needs that `min_astra` (`0.2.8` for `${astra_pack_inbox}`; `0.2.9` for
-`${astra_accessories}`, which launcher 0.7.1, Astra 0.2.8's, refuses too — `compat` runs 0.3.1 only,
+(`${astra_pack_inbox}`, `${astra_accessories}`, `${game_root}`, below) fails `compat` at step 1
+with `needs-newer-astra` and `params.min_astra`: it must not reach the users of an older Astra, and
+its catalogue entry needs that `min_astra` (`0.2.8` for `${astra_pack_inbox}`; `0.2.9` for
+`${astra_accessories}`, which launcher 0.7.1, Astra 0.2.8's, refuses too; `0.2.10` for
+`${game_root}`, which launcher 0.8.0, Astra 0.2.9's, refuses too — `compat` runs 0.3.1 only,
 which refuses every placeholder it does not know, and names the first Astra that reads it).
 
 ## A game integration's own animation packs (0.5.0)
@@ -929,6 +930,42 @@ to = "${astra_accessories}/mc/"
 - Every launcher before 0.8.0 refuses the placeholder (`unknown-placeholder`): launcher 0.7.1 is
   Astra 0.2.8's, so a release that uses it needs `min_astra` 0.2.9, and `gi-probe compat` says so.
 
+## Files at the game's install folder: `${game_root}` (0.9.0)
+
+`${game}` is the folder of the game's program; many games keep it deeper than their install
+folder (Cyberpunk 2077: `<install>/bin/x64/`; The Witcher 3: `<install>/bin/x64_dx12/`) and read
+mods at the top (`<install>/red4ext/plugins/`, `<install>/mods/`). `${game_root}` names the
+install folder itself — `GameTarget::dir`, the folder the caller scans (for Steam,
+`steamapps/common/<installdir>`); Astra passes nothing new.
+
+```toml
+[[game_files]]
+from = "mods/modAstra/content/blob0.bundle"
+to = "${game_root}/mods/modAstra/content/blob0.bundle"
+```
+
+- It goes exactly where `${game}` may: a `[[game_files]]` destination, under the same rules (the
+  path jail, a link on the way refused, a player's file backed up and put back — `replace` — for
+  Astra's own integrations and `foreign-file` for a community one, the community folder rule read
+  from the install folder: `${game_root}/<name>` or `${game_root}/<id>/…`). Never a `[[files]]`
+  destination (`path-escapes{reason=files-go-into-the-profile}`) and never a launch argument,
+  environment value or `[[config_writes]]` value
+  (`unknown-placeholder{name=game_root, reason=a-game-files-destination-only}`).
+- The program's folder is always inside the install folder: one reached through a link out of it
+  is refused before anything is planned (`path-escapes{path, reason=program-outside-game-root}`).
+- **One file, one spelling.** A `${game_root}` path that lies in the program's folder (compared on
+  disk, never by spelling) is that `${game}` file: the plan and the ledger record it below the
+  program's folder, as before. Anything else is recorded as `${game_root}/<path>`
+  (`GameFileAction::rel_path`, `LedgerGameFile::rel`, `UninstallReport`'s lists), and the plan
+  names the folder (`InstallPlan::game_root`; absent when no file is there, so such a plan
+  serialises as 0.8.0's). A package naming one file both ways is
+  `manifest-invalid{key=game_files, detail}`.
+- A ledger with a `${game_root}` file is schema 7: an older launcher would look for it below the
+  program's folder, find nothing, and leave it in the game at uninstall, so it refuses the ledger
+  (`schema-too-new`) instead. Its backups go below `astra-launcher-backup/game-root/`.
+- Every launcher before 0.9.0 refuses the placeholder (`unknown-placeholder`): launcher 0.8.0 is
+  Astra 0.2.9's, so a release that uses it needs `min_astra` 0.2.10, and `gi-probe compat` says so.
+
 ## Safety rules the code enforces
 
 - **Verified input.** A zip is used only when its SHA-256 matches the one the caller expects.
@@ -954,7 +991,8 @@ to = "${astra_accessories}/mc/"
 - **The manifest.** An unknown key in a section that acts (`[target]`, `[[files]]`,
   `[[game_files]]`, `[launch]`, `[[config_writes]]`, or a new top-level section) is refused, so a
   newer feature is never silently ignored. A newer schema is refused with its own code.
-- **The path jail.** Files go only to `${profile}/…` and `${game}/…` (the exe's folder), and an
+- **The path jail.** Files go only to `${profile}/…`, `${game}/…` (the exe's folder) and
+  `${game_root}/…` (the install folder that holds it), and an
   integration's own animation packs to `${astra_pack_inbox}/` (the companion's inbox) and its
   accessory packs to `${astra_accessories}/<pack>/`, both below a user root the caller names
   (absolute, local, judged by its text as Windows reads it on every machine, never overlapping

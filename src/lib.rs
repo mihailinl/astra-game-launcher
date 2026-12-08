@@ -34,6 +34,7 @@ mod fetch;
 pub mod flatpak;
 mod former;
 mod game;
+mod game_dirs;
 mod ini;
 mod install;
 mod launch;

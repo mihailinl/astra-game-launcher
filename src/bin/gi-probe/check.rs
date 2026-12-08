@@ -618,7 +618,9 @@ pub fn run(a: &CheckArgs) -> Result<(Value, bool), Fatal> {
                 Some(pkg) => pkg
                     .placed_files()
                     .into_iter()
-                    .filter(|f| f.dest.starts_with("${game}/"))
+                    .filter(|f| {
+                        f.dest.starts_with("${game}/") || f.dest.starts_with("${game_root}/")
+                    })
                     .map(|f| (f.dest, Some(f.sha256)))
                     .collect(),
                 None => m

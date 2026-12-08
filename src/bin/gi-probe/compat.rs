@@ -13,7 +13,7 @@
 //!    (`launcher` = its version): 0.2.7 would install it, and the Astra after it would then
 //!    refuse its Play (it parses the ledger's manifest again) and a reinstall. A placeholder this
 //!    launcher reads and 0.3.1 refuses ([`NEWER_PLACEHOLDERS`]: `${astra_pack_inbox}`,
-//!    `${astra_accessories}`) is the
+//!    `${astra_accessories}`, `${game_root}`) is the
 //!    finding `needs-newer-astra{min_astra}` only when this launcher opens the zip: the release
 //!    needs that Astra, and must not reach 0.2.7's users. When both refuse it otherwise, the
 //!    finding is 0.3.1's;
@@ -94,10 +94,13 @@ fn refusal(e: &LauncherError, detail: &str) -> Finding {
 /// Only 0.3.1 is run here, so a placeholder newer than a LATER launcher is still found through
 /// 0.3.1's refusal (it refuses every placeholder it does not know); its row names the first Astra
 /// whose launcher reads it. `astra_accessories` (launcher 0.8.0): Astra 0.2.8 pins launcher
-/// 0.7.1, which refuses it too, so its first Astra is 0.2.9.
+/// 0.7.1, which refuses it too, so its first Astra is 0.2.9. `game_root` (launcher 0.9.0): Astra
+/// 0.2.9 is frozen with launcher 0.8.0, which refuses it, so its first Astra is the one after,
+/// 0.2.10.
 pub const NEWER_PLACEHOLDERS: &[(&str, &str)] = &[
     ("astra_pack_inbox", "0.2.8"),
     ("astra_accessories", "0.2.9"),
+    ("game_root", "0.2.10"),
 ];
 
 /// The [`NEWER_PLACEHOLDERS`] row 0.3.1's refusal `e` is about, if it is one.

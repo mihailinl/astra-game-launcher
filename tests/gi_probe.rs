@@ -1347,6 +1347,33 @@ fn compat_holds_an_accessories_release_to_astra_0_2_9() {
     assert_eq!(findings[0]["params"]["refused"], "unknown-placeholder");
 }
 
+/// C2 for `${game_root}` (`src/game_dirs.rs`, launcher 0.9.0): 0.3.1 refuses it as it refuses
+/// every placeholder it does not know, and so does 0.8.0, with which Astra 0.2.9 is frozen — so the
+/// finding names 0.2.10, the first Astra whose launcher reads it.
+#[test]
+fn compat_holds_a_game_root_release_to_astra_0_2_10() {
+    let tmp = Tmp::new("compat-game-root");
+    let s = src("astra.unity");
+    let manifest = manifest_for(&s, "1.2.3")
+        + "\n[[game_files]]\nfrom = \"red4ext/plugins/Astra/Astra.dll\"\nto = \"${game_root}/red4ext/plugins/Astra/Astra.dll\"\n";
+    let mut entries = vec![
+        E::File("astra-gi.toml", manifest.as_bytes()),
+        E::File("astra-probe.dll", DLL),
+        E::File("red4ext/plugins/Astra/Astra.dll", DLL),
+    ];
+    entries.extend(PAYLOAD.iter().map(|p| E::File(p, b"payload")));
+    let zip = zip(&entries);
+    let z = put(&tmp, "r", s.asset, &zip);
+    let (exit, r) = probe(&["compat", "--zip", &z, "--source", s.id, "--tag", "v1.2.3"]);
+    assert_eq!(exit, 1, "{r:#}");
+    assert_eq!(first_failure(&r), (1, "needs-newer-astra".to_owned()));
+    let findings = r["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{r:#}");
+    assert_eq!(findings[0]["params"]["min_astra"], "0.2.10");
+    assert_eq!(findings[0]["params"]["placeholder"], "game_root");
+    assert_eq!(findings[0]["params"]["refused"], "unknown-placeholder");
+}
+
 /// Step 1 asks this launcher too, for every refusal: a release 0.3.1 installs (it reads past
 /// every `[integration.*]` table) and this launcher refuses — the reserved
 /// `[[integration.uses]]`, a content kind it does not know — fails there with this launcher's

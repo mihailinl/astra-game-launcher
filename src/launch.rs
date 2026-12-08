@@ -66,6 +66,7 @@ use crate::doorstop3_entry;
 use crate::engines::EngineSet;
 use crate::error::{LauncherError, Result, codes};
 use crate::game::{GameTarget, Platform};
+use crate::game_dirs::GameDirs;
 use crate::ini;
 use crate::ledger::{self, LedgerGameFile, LedgerState, ProfileLock};
 use crate::manifest::{Manifest, OWN_PLACEHOLDERS, Piece, pieces};
@@ -908,7 +909,8 @@ pub fn prepare_launch_with(
             return Err(needs_reinstall(&f.rel));
         }
     }
-    let exe_dir = game.exe_dir()?;
+    let dirs = GameDirs::of(game)?;
+    let exe_dir = dirs.exe().to_path_buf();
     let exe_machine = doorstop::pe_machine_of_file(&exe_dir.join(game.exe_file_name()?));
     // Only a launch through Doorstop added a proxy another mod manager's Doorstop can stand in
     // for. A package that starts another kind of proxy (ReShade's `dxgi.dll`) has none to share.
@@ -924,7 +926,7 @@ pub fn prepare_launch_with(
         if g.action == GameAction::KeepExisting {
             continue;
         }
-        let path = existing_target(&exe_dir, &checked_rel(&g.rel)?)?;
+        let path = dirs.existing_target(&GameDirs::checked(&g.rel)?)?;
         let state = match &path {
             Some(p) => file_state(p)?,
             None => FileState::Absent,
@@ -1076,7 +1078,7 @@ pub fn prepare_launch_with(
             w,
             &x,
             flavor,
-            &exe_dir,
+            &dirs,
             &game_files,
             exe_machine,
         )?),
@@ -1084,7 +1086,7 @@ pub fn prepare_launch_with(
     };
     // Without mods, the manifest's Doorstop options are spoken in the generation of the proxy the
     // game will load: a shared Doorstop 3 proxy takes its own names ([`doorstop::translate_args`]).
-    let manifest_args = match loader_in_front(&exe_dir, &game_files)?.1 {
+    let manifest_args = match loader_in_front(&dirs, &game_files)?.1 {
         Some((rel, bytes)) if through_doorstop => {
             let generation = doorstop::generation(&bytes).unwrap_or(doorstop::Generation::V4);
             doorstop::translate_args(&m.launch.args, generation)
@@ -1113,7 +1115,7 @@ pub fn prepare_launch_with(
     // beside the preloader, which calls the preloader's own entry.
     if with_mods.is_none()
         && through_doorstop
-        && let Some((_, bytes)) = loader_in_front(&exe_dir, &game_files)?.1
+        && let Some((_, bytes)) = loader_in_front(&dirs, &game_files)?.1
         && let Some(generation) = doorstop::generation(&bytes)
     {
         doorstop3_entry::prepare(&profile, &x.profile, generation, &mut args)?;
@@ -1357,7 +1359,7 @@ type ProxyRead = (String, Vec<u8>);
 /// shared one, never a kept one) that is still a readable file, as (the first one's name, what
 /// was read: its name and bytes).
 fn loader_in_front(
-    exe_dir: &Path,
+    dirs: &GameDirs,
     game_files: &[LedgerGameFile],
 ) -> Result<(String, Option<ProxyRead>)> {
     let proxies: Vec<&LedgerGameFile> = game_files
@@ -1366,7 +1368,7 @@ fn loader_in_front(
         .collect();
     let first = proxies.first().map(|g| g.rel.clone()).unwrap_or_default();
     for g in &proxies {
-        if let Some(p) = existing_target(exe_dir, &checked_rel(&g.rel)?)?
+        if let Some(p) = dirs.existing_target(&GameDirs::checked(&g.rel)?)?
             && let Some(bytes) = doorstop::read_proxy(&p)
         {
             return Ok((first, Some((g.rel.clone(), bytes))));
@@ -1382,12 +1384,12 @@ fn doorstop_with_mods(
     w: &crate::mods::play::WithMods,
     x: &Expander,
     flavor: Flavor,
-    exe_dir: &Path,
+    dirs: &GameDirs,
     game_files: &[LedgerGameFile],
     exe_machine: Option<u16>,
 ) -> Result<(Vec<String>, String)> {
     let changed = |rel: &str| LauncherError::new(codes::SHARED_LOADER_CHANGED).with("file", rel);
-    let (first, now) = loader_in_front(exe_dir, game_files)?;
+    let (first, now) = loader_in_front(dirs, game_files)?;
     let Some((rel, bytes)) = now else {
         return Err(changed(&first));
     };

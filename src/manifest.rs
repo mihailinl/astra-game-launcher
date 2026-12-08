@@ -690,6 +690,12 @@ fn collect_vars(s: &str, into: &mut BTreeSet<String>) -> Result<()> {
                     .with("name", name)
                     .with("reason", "a-files-destination-only"));
             }
+            // `${game_root}` is where game files go, never a value a launch or a config carries.
+            if name == crate::game_dirs::VARIABLE {
+                return Err(LauncherError::new(codes::UNKNOWN_PLACEHOLDER)
+                    .with("name", name)
+                    .with("reason", "a-game-files-destination-only"));
+            }
             into.insert(name.to_owned());
         }
     }
@@ -844,7 +850,8 @@ impl Manifest {
                 }
                 // The integration's accessory packs, where the desktop companion reads them.
                 Root::Accessories => crate::accessories::check_rule(&to, &format!("{key}.to"))?,
-                Root::Game => {
+                // Game files are `[[game_files]]`, named one by one, under both game folders.
+                Root::Game | Root::Install => {
                     return Err(LauncherError::new(codes::PATH_ESCAPES)
                         .with("path", f.to.clone())
                         .with("reason", "files-go-into-the-profile"));
@@ -870,7 +877,8 @@ impl Manifest {
                 ));
             }
             let to = parse_jailed(&g.to)?;
-            if to.root != Root::Game {
+            // The program's folder, or (0.9.0) the game's install folder that holds it.
+            if !matches!(to.root, Root::Game | Root::Install) {
                 return Err(LauncherError::new(codes::PATH_ESCAPES)
                     .with("path", g.to.clone())
                     .with("reason", "game-files-go-beside-the-exe"));

@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The path jail. A manifest names a destination as `${profile}/…` or `${game}/…`; nothing else
-//! is a destination. The relative part is checked lexically when the manifest is read, and again
+//! The path jail. A manifest names a destination as `${profile}/…`, `${game}/…` or
+//! `${game_root}/…` (or a companion folder, `${astra_pack_inbox}`, `${astra_accessories}`);
+//! nothing else is a destination. The relative part is checked lexically when the manifest is read, and again
 //! on disk — after parent directories are created and links resolved — before every write.
 
 use std::fs::{self, OpenOptions};
@@ -43,7 +44,11 @@ const TEMP_MARK: &str = ".astra-tmp-";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Root {
     Profile,
+    /// `${game}`: the folder of the game's program.
     Game,
+    /// `${game_root}` (0.9.0): the game's install folder, which holds the program's folder
+    /// ([`crate::game_dirs`]). Wherever `${game}` may be named, and nowhere else.
+    Install,
     /// `${astra_pack_inbox}`: the companion's inbox for this integration's own animation packs,
     /// a `[[files]]` destination only ([`crate::pack_inbox`]).
     PackInbox,
@@ -72,13 +77,16 @@ pub(crate) fn first_placeholder_name(s: &str) -> String {
     after.split('}').next().unwrap_or("").to_owned()
 }
 
-/// Reads `${profile}/a/b`, `${game}/a/b`, `${astra_pack_inbox}/a` or `${astra_accessories}/a/b`.
+/// Reads `${profile}/a/b`, `${game}/a/b`, `${game_root}/a/b`, `${astra_pack_inbox}/a` or
+/// `${astra_accessories}/a/b`.
 /// Every caller holds the root to the one its key allows.
 pub(crate) fn parse_jailed(s: &str) -> Result<JailPath> {
     let (root, rest) = if let Some(r) = s.strip_prefix("${profile}") {
         (Root::Profile, r)
     } else if let Some(r) = s.strip_prefix("${game}") {
         (Root::Game, r)
+    } else if let Some(r) = s.strip_prefix(crate::game_dirs::DESTINATION) {
+        (Root::Install, r)
     } else if let Some(r) = s.strip_prefix(crate::pack_inbox::DESTINATION) {
         (Root::PackInbox, r)
     } else if let Some(r) = s.strip_prefix(crate::accessories::DESTINATION) {
