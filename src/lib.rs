@@ -20,6 +20,7 @@
 //! a game file.
 
 pub mod anti_cheat_services;
+mod companion_root;
 pub mod content;
 mod ctx;
 mod detect;

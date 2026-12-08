@@ -58,21 +58,23 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Cursor, ErrorKind, Read};
-use std::path::{Component, Path, PathBuf};
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
+use crate::companion_root::{
+    PlannedRoot, check_root, engine_id, existing_dir, folder_id_ok, hold_name, holds_in,
+    open_recorded_root, plan_root, profile_alive, remove_hold, same_root, write_hold,
+};
 use crate::ctx::Ctx;
-use crate::digest::sha256_hex;
 use crate::error::{LauncherError, Result, codes};
 use crate::ledger::Ledger;
 use crate::package::{GiPackage, PackFile};
 use crate::paths::{
-    FileState, JailPath, LEDGER_FILE, absolute, canonical_dir, check_component,
-    check_regular_or_absent, file_state, plain, prepare_target, require_local, resolve_lenient,
-    windows_text_verdict, write_atomic,
+    FileState, JailPath, canonical_dir, check_component, check_regular_or_absent, file_state,
+    plain, prepare_target, write_atomic,
 };
 
 /// The placeholder's name.
@@ -89,11 +91,6 @@ const TOMBSTONE_EXT: &str = ".remove";
 const PACK_FILE: &str = "animpack.toml";
 /// The most of `animpack.toml` read for its uid.
 const MAX_PACK_FILE: u64 = 1024 * 1024;
-/// A hold's name: `.astra-launcher-<16 hex digits>.holds`.
-const HOLD_PREFIX: &str = ".astra-launcher-";
-const HOLD_EXT: &str = ".holds";
-/// The most of another profile's hold read.
-const MAX_HOLD: u64 = 64 * 1024;
 
 /// `${astra_pack_inbox}`'s packs, as an install would place them: the plan's
 /// [`crate::InstallPlan::pack_inbox`].
@@ -175,27 +172,6 @@ impl InboxPack {
 
 fn invalid(reason: &str) -> LauncherError {
     LauncherError::new(codes::PACK_INBOX_INVALID).with("reason", reason)
-}
-
-fn escapes(path: &Path, reason: &str) -> LauncherError {
-    LauncherError::new(codes::PATH_ESCAPES)
-        .with("path", path.display().to_string())
-        .with("reason", reason)
-}
-
-/// The engine's `valid_integration_id`: `[a-z0-9._-]{1,64}`, not dot-led — an inbox folder name
-/// and a uid's tail alike.
-pub(crate) fn engine_id(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && !s.starts_with('.')
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-}
-
-/// The integration id as the inbox folder's name: one the engine reads, and a name Windows keeps
-/// as written (no trailing dot, no device name).
-fn folder_id_ok(id: &str) -> bool {
-    engine_id(id) && check_component(id)
 }
 
 /// A name the engine imports from its inbox: `<stem>.astrapack`, not dot-led.
@@ -360,21 +336,6 @@ pub(crate) fn read_uid(
     Ok((uid, tombstone))
 }
 
-/// The user root a caller named, or a ledger recorded: an absolute local path with no `..`,
-/// judged both by this machine's rules ([`require_local`]) and by its text as Windows reads it
-/// ([`windows_text_verdict`]: a share, a device or a verbatim namespace is refused on every
-/// machine), before anything touches it.
-pub(crate) fn check_root(root: &Path) -> Result<()> {
-    // The text first, so a share is `unc` on every machine (on Linux `\\host\x` is otherwise a
-    // relative name, and `//host/x` a local one).
-    windows_text_verdict(&root.to_string_lossy()).map_err(|reason| escapes(root, reason))?;
-    require_local(root)?;
-    if root.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(escapes(root, "parent"));
-    }
-    Ok(())
-}
-
 fn inbox_rel(id: &str, name: &str) -> Vec<String> {
     let mut rel: Vec<String> = INBOX_DIRS.iter().map(|s| (*s).to_owned()).collect();
     rel.push(id.to_owned());
@@ -382,21 +343,9 @@ fn inbox_rel(id: &str, name: &str) -> Vec<String> {
     rel
 }
 
-/// The inbox folder below the canonical `root` as it is now: `Some` when every folder on the way
-/// is a real folder, `None` when one is missing; `path-escapes` for a link or a file on the way.
-fn existing_inbox(root: &Path, id: &str) -> Result<Option<PathBuf>> {
-    let mut cur = root.to_path_buf();
-    for c in INBOX_DIRS.iter().copied().chain([id]) {
-        cur.push(c);
-        match fs::symlink_metadata(&cur) {
-            Ok(m) if m.file_type().is_symlink() => return Err(escapes(&cur, "link")),
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => return Err(escapes(&cur, "not-a-directory")),
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(LauncherError::io_at(&e, &cur)),
-        }
-    }
-    Ok(Some(cur))
+/// The inbox folder of `id` below the user root.
+fn inbox_dir(id: &str) -> [&str; 3] {
+    [INBOX_DIRS[0], INBOX_DIRS[1], id]
 }
 
 /// Planning's half ([`crate::plan_install_with_user_pack_root`]): `None` when the package places
@@ -416,31 +365,24 @@ pub(crate) fn plan(
             .with("reason", "no-user-root")
             .with("files", names.join(",")));
     };
-    check_root(root)?;
-    let user_root = absolute(root)?;
-    let resolved = resolve_lenient(&user_root)?;
-    if resolved.starts_with(game_dir) || game_dir.starts_with(&resolved) {
-        return Err(escapes(&user_root, "pack-inbox-overlaps-game"));
-    }
-    match fs::metadata(&user_root) {
-        Ok(m) if m.is_dir() => {
-            // As the folder is now: no link or file on the way, and nothing but a file (or
-            // nothing) where a pack goes. Install checks again as it writes.
-            let canon = canonical_dir(&user_root)?;
-            if let Some(dir) = existing_inbox(&canon, id)? {
-                for name in &names {
-                    check_regular_or_absent(&dir.join(name))?;
-                }
-            }
+    let PlannedRoot {
+        user_root,
+        canonical,
+    } = plan_root(
+        root,
+        game_dir,
+        codes::PACK_INBOX_UNAVAILABLE,
+        "pack-inbox-overlaps-game",
+    )?;
+    // As the folder is now: no link or file on the way, and nothing but a file (or nothing) where
+    // a pack goes. Install checks again as it writes. (A root not made yet: the engine makes it at
+    // its first start, and so does the install.)
+    if let Some(canon) = canonical
+        && let Some(dir) = existing_dir(&canon, &inbox_dir(id))?
+    {
+        for name in &names {
+            check_regular_or_absent(&dir.join(name))?;
         }
-        Ok(_) => {
-            return Err(LauncherError::new(codes::PACK_INBOX_UNAVAILABLE)
-                .with("reason", "not-a-directory")
-                .with("path", user_root.display().to_string()));
-        }
-        // The engine makes it at its first start: so does the install.
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(LauncherError::io_at(&e, &user_root)),
     }
     let mut dir = user_root.clone();
     dir.extend(INBOX_DIRS);
@@ -478,12 +420,6 @@ pub(crate) fn ledger_of(plan: &PackInboxPlan) -> LedgerPackInbox {
     }
 }
 
-/// The hold of the profile at the canonical `profile`: its name in the inbox folder.
-fn hold_name(profile: &Path) -> String {
-    let key = sha256_hex(profile.to_string_lossy().as_bytes());
-    format!("{HOLD_PREFIX}{}{HOLD_EXT}", &key[..16])
-}
-
 #[derive(Serialize, Deserialize)]
 struct Hold {
     schema: u32,
@@ -510,11 +446,8 @@ pub(crate) fn place(
         profile: profile.to_path_buf(),
         tombstones: plan.files.iter().map(|f| f.tombstone.clone()).collect(),
     };
-    let text = serde_json::to_vec_pretty(&hold).map_err(LauncherError::io)?;
-    write_atomic(
-        &prepare_target(&root, &inbox_rel(id, &hold_name(profile)))?,
-        &text,
-    )?;
+    let dir: Vec<String> = inbox_dir(id).iter().map(|s| (*s).to_owned()).collect();
+    write_hold(&root, &dir, profile, &hold)?;
 
     let total = pkg.inbox_files.len() as u64;
     for (i, (p, f)) in pkg.inbox_files.iter().zip(&plan.files).enumerate() {
@@ -529,49 +462,13 @@ pub(crate) fn place(
     Ok(())
 }
 
-/// The tombstones the live holds of OTHER profiles in `dir` name. A hold whose profile no longer
-/// holds a ledger (removed by hand) holds nothing; one that cannot be read holds nothing.
+/// The tombstones the live holds of OTHER profiles in `dir` name ([`profile_alive`]).
 fn held_elsewhere(dir: &Path, own: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return out;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name == own || !name.starts_with(HOLD_PREFIX) || !name.ends_with(HOLD_EXT) {
-            continue;
-        }
-        let p = e.path();
-        let Ok(m) = fs::symlink_metadata(&p) else {
-            continue;
-        };
-        if !m.is_file() || m.len() > MAX_HOLD {
-            continue;
-        }
-        let Ok(hold) = fs::read(&p).map(|b| serde_json::from_slice::<Hold>(&b)) else {
-            continue;
-        };
-        let Ok(hold) = hold else {
-            continue;
-        };
-        // A file on disk names the profile: judged before it is touched.
-        if check_root(&hold.profile).is_err() {
-            continue;
-        }
-        let alive = fs::symlink_metadata(hold.profile.join(LEDGER_FILE)).is_ok_and(|m| m.is_file());
-        if alive {
-            out.extend(hold.tombstones);
-        }
-    }
-    out
-}
-
-/// Whether two user roots are one folder.
-fn same_root(a: &Path, b: &Path) -> bool {
-    match (resolve_lenient(a), resolve_lenient(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
-    }
+    holds_in::<Hold>(dir, own)
+        .into_iter()
+        .filter(|(_, h)| profile_alive(&h.profile))
+        .flat_map(|(_, h)| h.tombstones)
+        .collect()
 }
 
 /// Uninstall's half, for `ledger` of the canonical `profile`: a pack still waiting in the inbox
@@ -604,20 +501,12 @@ pub(crate) fn undo(
         report.skipped = Some(codes::PATH_ESCAPES.to_owned());
         return Ok(Some(report));
     }
-    let root = match fs::metadata(&inbox.user_root) {
-        Ok(m) if m.is_dir() => canonical_dir(&inbox.user_root)?,
-        Ok(_) => {
-            report.skipped = Some("root-missing".to_owned());
-            return Ok(Some(report));
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            report.skipped = Some("root-missing".to_owned());
-            return Ok(Some(report));
-        }
-        Err(e) => return Err(LauncherError::io_at(&e, &inbox.user_root)),
+    let Some(root) = open_recorded_root(&inbox.user_root)? else {
+        report.skipped = Some("root-missing".to_owned());
+        return Ok(Some(report));
     };
     let through_link = |e: &LauncherError| e.code == codes::PATH_ESCAPES;
-    let dir = match existing_inbox(&root, id) {
+    let dir = match existing_dir(&root, &inbox_dir(id)) {
         Ok(d) => d,
         Err(e) if through_link(&e) => {
             report.skipped = Some(codes::PATH_ESCAPES.to_owned());
@@ -648,10 +537,7 @@ pub(crate) fn undo(
                 Err(e) => return Err(e),
             }
         }
-        let p = dir.join(&own);
-        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
-            fs::remove_file(&p).map_err(|e| LauncherError::io_at(&e, &p))?;
-        }
+        remove_hold(dir, profile)?;
     }
     let again = again.filter(|a| same_root(&a.user_root, &inbox.user_root));
     for f in &inbox.files {
@@ -681,29 +567,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_inbox_folder_and_a_tail_are_what_the_engine_reads() {
-        for ok in ["astra.peak", "a", "a-b_c.d", "0", &"a".repeat(64)] {
-            assert!(engine_id(ok), "{ok}");
-        }
-        for bad in [
-            "",
-            ".hidden",
-            "..",
-            "Astra.Peak",
-            "a/b",
-            "a b",
-            "a:b",
-            &"a".repeat(65),
-        ] {
-            assert!(!engine_id(bad), "{bad}");
-        }
-        // A trailing dot Windows drops, a device name Windows opens: never a folder of ours.
-        for bad in ["a.", "con", "nul", "com1", "lpt9"] {
-            assert!(!folder_id_ok(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn only_an_astrapack_goes_into_the_inbox() {
         for ok in ["climb.astrapack", "peak-climb.ASTRAPACK", "a.b.astrapack"] {
             assert!(is_pack_name(ok), "{ok}");
@@ -730,41 +593,6 @@ mod tests {
             "climb.REMOVE",
         ] {
             assert!(!is_tombstone_name(bad), "{bad}");
-        }
-    }
-
-    /// The user root as Windows reads its text, on every machine: a share, a device, a verbatim
-    /// namespace or a drive-relative path is refused before anything touches it; `..` too.
-    #[test]
-    fn a_user_root_is_a_local_absolute_folder_on_every_machine() {
-        let reason = |s: &str| {
-            check_root(Path::new(s))
-                .unwrap_err()
-                .param("reason")
-                .unwrap_or_default()
-                .to_owned()
-        };
-        assert_eq!(reason(r"\\server\share\pack"), "unc");
-        assert_eq!(reason("//server/share/pack"), "unc");
-        assert_eq!(reason(r"\\?\UNC\server\share\pack"), "verbatim-unc");
-        assert_eq!(reason(r"\\.\pipe\pack"), "device");
-        assert_eq!(reason(r"\\?\GLOBALROOT\Device\x"), "verbatim");
-        assert_eq!(reason("C:pack"), "not-absolute");
-        assert_eq!(reason("relative/pack"), "not-absolute");
-        if cfg!(windows) {
-            assert!(
-                check_root(Path::new(
-                    r"C:\Users\me\AppData\Roaming\Astra\companion\pack"
-                ))
-                .is_ok()
-            );
-            assert!(check_root(Path::new(r"\\?\C:\Users\me\pack")).is_ok());
-            assert_eq!(reason(r"C:\Users\me\..\pack"), "parent");
-        } else {
-            assert!(check_root(Path::new("/home/me/.config/astra/companion/pack")).is_ok());
-            assert_eq!(reason("/home/me/../pack"), "parent");
-            // `C:\…` is a relative name here, never a drive.
-            assert_eq!(reason(r"C:\Users\me\pack"), "not-absolute");
         }
     }
 }
