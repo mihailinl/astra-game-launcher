@@ -571,9 +571,9 @@ pub(crate) fn place(
 /// naming a model already gone), then this profile's hold, then holds of the same integration
 /// whose profile no longer holds a ledger, then the folder once it is empty — or, when something
 /// stays in it, a [`Hold::left`] that keeps it this integration's. With `again` (the
-/// plan of the update replacing this install, below the same root) a pack it places again keeps
-/// its hold and folder and the files the update writes again: only the files it no longer ships
-/// go. `None` when the ledger placed no pack.
+/// plan of the update replacing this install, below the same root) a pack it places again is
+/// left as it is — hold, folder, files — and [`prune`] removes what the update dropped once the
+/// update's own files are in place. `None` when the ledger placed no pack.
 pub(crate) fn undo(
     profile: &Path,
     ledger: &Ledger,
@@ -612,51 +612,25 @@ pub(crate) fn undo(
             }
             Err(e) => return Err(e),
         };
-        let replacing = again.and_then(|a| a.packs.iter().find(|p| p.pack == pack.pack));
+        // A pack the update places again is left as it is, hold and all: the update writes its
+        // files over ours, and [`prune`] removes the ones it dropped once its own
+        // `accessories.toml` no longer names them.
+        if again.is_some_and(|a| a.packs.iter().any(|p| p.pack == pack.pack)) {
+            continue;
+        }
         let others = holds_in::<Hold>(&dir, &own);
-        let held = others
+        if others
             .iter()
-            .any(|(_, h)| !h.left && profile_alive(&h.profile));
-        if held && replacing.is_none() {
+            .any(|(_, h)| !h.left && profile_alive(&h.profile))
+        {
             remove_hold(&dir, profile)?;
             report.held.push(pack.pack.clone());
             continue;
         }
-        for f in pack.files.iter().rev() {
-            // Written again by the update (or, while another install holds the pack, the file
-            // that install may still wear): not ours to remove.
-            if held || replacing.is_some_and(|a| a.files.iter().any(|n| n.rel == f.rel)) {
-                continue;
-            }
-            let name = format!("{}/{}", pack.pack, f.rel);
-            let comps: Vec<String> = f.rel.split('/').map(str::to_owned).collect();
-            let p = match existing_target(&dir, &comps) {
-                Ok(Some(p)) => p,
-                Ok(None) => continue,
-                Err(e) if through_link(&e) => {
-                    report.kept.push(name);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            match file_state(&p) {
-                Ok(FileState::File { sha256 }) if sha256 == f.sha256 => {
-                    fs::remove_file(&p).map_err(|e| LauncherError::io_at(&e, &p))?;
-                    report.removed.push(name);
-                }
-                Ok(FileState::File { .. }) => report.kept.push(name),
-                Ok(FileState::Absent) => {}
-                // A link or a folder in its place: never followed.
-                Err(e) if through_link(&e) => report.kept.push(name),
-                Err(e) => return Err(e),
-            }
-        }
-        // The folders the files were in, deepest first: `remove_dir` takes only an empty folder
-        // (and never one through a link), so whatever the person put there keeps it.
+        // `accessories.toml` first (the ledger's last), so the engine never reads a toml naming a
+        // model already gone.
+        remove_ours(&dir, &pack.pack, pack.files.iter().rev(), &mut report)?;
         remove_emptied_folders(&dir, &pack.files);
-        if replacing.is_some() {
-            continue;
-        }
         remove_hold(&dir, profile)?;
         // Holds of this integration that hold nothing (their profile is gone, or a previous last
         // uninstall left them): they go with the folder.
@@ -686,6 +660,93 @@ pub(crate) fn undo(
         }
     }
     Ok(Some(report))
+}
+
+/// Removes each of `files` (below the pack folder `dir`) that still has our digest; one that
+/// changed since, or a link or a folder in its place, is left and reported in `kept`.
+fn remove_ours<'a>(
+    dir: &Path,
+    pack: &str,
+    files: impl Iterator<Item = &'a LedgerFile>,
+    report: &mut AccessoriesReport,
+) -> Result<()> {
+    let through_link = |e: &LauncherError| e.code == codes::PATH_ESCAPES;
+    for f in files {
+        let name = format!("{pack}/{}", f.rel);
+        let comps: Vec<String> = f.rel.split('/').map(str::to_owned).collect();
+        let p = match existing_target(dir, &comps) {
+            Ok(Some(p)) => p,
+            Ok(None) => continue,
+            Err(e) if through_link(&e) => {
+                report.kept.push(name);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        match file_state(&p) {
+            Ok(FileState::File { sha256 }) if sha256 == f.sha256 => {
+                fs::remove_file(&p).map_err(|e| LauncherError::io_at(&e, &p))?;
+                report.removed.push(name);
+            }
+            Ok(FileState::File { .. }) => report.kept.push(name),
+            Ok(FileState::Absent) => {}
+            // A link or a folder in its place: never followed.
+            Err(e) if through_link(&e) => report.kept.push(name),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// After an update placed `new` (its models, then its `accessories.toml`), the files of `old`
+/// (the ledger it replaced) that it no longer ships, in a pack it placed again below the same
+/// root: removed while they still have the old digest, with the folders they emptied — never
+/// while another profile's live install holds the pack (it may still wear them). Until now they
+/// stayed, so that no `accessories.toml` on disk ever named a model already gone.
+pub(crate) fn prune(profile: &Path, old: &Ledger, new: &AccessoriesPlan) -> Result<()> {
+    let Some(rec) = &old.accessories else {
+        return Ok(());
+    };
+    let sound = check_root(&rec.user_root).is_ok()
+        && rec
+            .packs
+            .iter()
+            .all(|p| folder_id_ok(&p.pack) && p.files.iter().all(|f| rel_ok(&f.rel)));
+    if !sound || !same_root(&new.user_root, &rec.user_root) {
+        return Ok(());
+    }
+    let Some(root) = open_recorded_root(&rec.user_root)? else {
+        return Ok(());
+    };
+    let own = crate::companion_root::hold_name(profile);
+    for pack in &rec.packs {
+        let Some(placed) = new.packs.iter().find(|p| p.pack == pack.pack) else {
+            continue;
+        };
+        let Ok(Some(dir)) = existing_dir(&root, &[DIR, &pack.pack]) else {
+            continue;
+        };
+        if holds_in::<Hold>(&dir, &own)
+            .iter()
+            .any(|(_, h)| !h.left && profile_alive(&h.profile))
+        {
+            continue;
+        }
+        let dropped: Vec<LedgerFile> = pack
+            .files
+            .iter()
+            .filter(|f| !placed.files.iter().any(|n| n.rel == f.rel))
+            .cloned()
+            .collect();
+        remove_ours(
+            &dir,
+            &pack.pack,
+            dropped.iter(),
+            &mut AccessoriesReport::default(),
+        )?;
+        remove_emptied_folders(&dir, &dropped);
+    }
+    Ok(())
 }
 
 /// Removes the folders below `dir` that `files` were in, deepest first, each only when it is now

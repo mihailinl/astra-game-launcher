@@ -200,6 +200,22 @@ impl World {
             .count()
     }
 
+    /// Every `file` the `accessories.toml` on disk names is there: what the engine needs.
+    fn toml_names_only_what_is_there(&self) {
+        let Ok(text) = fs::read_to_string(self.pack().join("accessories.toml")) else {
+            return;
+        };
+        let t: toml::Table = toml::from_str(&text).unwrap();
+        for item in t["items"].as_array().unwrap() {
+            let f = item["file"].as_str().unwrap();
+            assert!(
+                self.pack().join(f).is_file(),
+                "{f} is named and gone: {:?}",
+                self.names()
+            );
+        }
+    }
+
     /// [`World::names`] without the holds.
     fn files(&self) -> Vec<String> {
         self.names()
@@ -638,7 +654,24 @@ fn an_update_replaces_its_own_pack() {
             HELMET_ONLY.as_bytes().to_vec(),
         ),
     ];
-    let l = w.install(&open(&zip_of(INTO, "1.1.0", &v2)).unwrap());
+    // At every step of the update, and after it, the toml on disk names only models there.
+    let pkg = open(&zip_of(INTO, "1.1.0", &v2)).unwrap();
+    let plan = w.plan(&pkg).unwrap();
+    let steps = Cell::new(0);
+    let progress = |p: Progress| {
+        if p.stage == "accessories" {
+            steps.set(steps.get() + 1);
+            w.toml_names_only_what_is_there();
+        }
+    };
+    let never = || false;
+    let ctx = Ctx {
+        cancel: &never,
+        progress: &progress,
+    };
+    let l = install(&pkg, &plan, &w.target(), ACCEPT, &ctx).unwrap();
+    assert_eq!(steps.get(), 2);
+    w.toml_names_only_what_is_there();
     assert_eq!(l.integration.version, "1.1.0");
     assert_eq!(w.files(), ["accessories.toml", "iron_helmet.glb"]);
     assert_eq!(fs::read(w.pack().join("iron_helmet.glb")).unwrap(), helmet2);

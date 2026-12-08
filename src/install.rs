@@ -206,7 +206,7 @@ pub fn install_in(
         };
         // A pack this plan hands the companion again is no tombstone (the engine replaces it by
         // its version, and a tombstone would take it off whoever wears it); an accessory pack it
-        // places again keeps its folder, its hold and the files it writes again.
+        // places again is left as it is until this install's files are in place (`prune`).
         uninstall_ledger(&profile, game, old_root, old, readd, Some(plan))?;
         if (old.pack_inbox.is_some() && plan.pack_inbox.is_some())
             || (old.accessories.is_some() && plan.accessories.is_some())
@@ -245,6 +245,12 @@ pub fn install_in(
 
     match place(pkg, plan, &profile, &game_root, ctx) {
         Ok(()) => {
+            // The replaced install's accessory files this one no longer ships: only now, when
+            // this install's `accessories.toml` (written last) names none of them. Best effort: a
+            // stale model left behind is one no item names, which the engine never loads.
+            if let (Some(old), Some(packs)) = (handed_over, &plan.accessories) {
+                let _ = accessories::prune(&profile, old, packs);
+            }
             ledger.state = LedgerState::Installed;
             ledger::write(&profile, &ledger)?;
             Ok(ledger)

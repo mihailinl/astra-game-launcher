@@ -92,6 +92,8 @@ const WRITES: &[&str] = &[
     "pack_inbox::undo(",
     "accessories::place(",
     "accessories::undo(",
+    "accessories::prune(",
+    "accessories::remove_ours(",
     "accessories::remove_emptied_folders(",
     "companion_root::write_hold(",
     "companion_root::write_hold_named(",
