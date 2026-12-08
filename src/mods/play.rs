@@ -100,7 +100,7 @@ fn unsupported(reason: &str) -> LauncherError {
 fn resolve(
     value: &str,
     root: &Path,
-    game_root: &Path,
+    exe_dir: &Path,
 ) -> std::result::Result<Option<GamePath>, &'static str> {
     let value = value.trim();
     if value.is_empty() {
@@ -117,7 +117,7 @@ fn resolve(
         WindowsText::Relative => {}
     }
     let parts: Vec<&str> = value.split(['\\', '/']).collect();
-    Ok([root, game_root]
+    Ok([root, exe_dir]
         .iter()
         .find_map(|base| find_any_case(base, &parts))
         .map(GamePath::Local))
@@ -315,7 +315,7 @@ pub(crate) fn resolve_play(
     };
 
     // Their pack's own Doorstop settings, from their copy of its ini.
-    let game_root = game.game_root()?;
+    let exe_dir = game.exe_dir()?;
     // Their file, read only as a regular file: a FIFO there must not hang the Play.
     let ini = find_any_case(root, &[doorstop::CONFIG_NAME])
         .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
@@ -327,7 +327,7 @@ pub(crate) fn resolve_play(
     };
     // A value refused by its text is dropped, and the Play says so (`mods-pack-path-refused`).
     let mut refused: Vec<String> = Vec::new();
-    let mut take = |v: &str| match resolve(v, root, &game_root) {
+    let mut take = |v: &str| match resolve(v, root, &exe_dir) {
         Ok(p) => p,
         Err(reason) => {
             refused.push(format!("{reason}: {}", v.trim()));
@@ -346,7 +346,7 @@ pub(crate) fn resolve_play(
             let mut found = |key: &str, default: &str| {
                 let theirs = get("Il2Cpp", key).and_then(|v| take(&v));
                 theirs
-                    .or_else(|| resolve(default, root, &game_root).ok().flatten())
+                    .or_else(|| resolve(default, root, &exe_dir).ok().flatten())
                     .ok_or_else(|| source_missing(&source).with("file", default.to_owned()))
             };
             let corlib = found("corlib_dir", "dotnet")?;

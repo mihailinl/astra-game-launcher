@@ -722,19 +722,19 @@ fn shared_loader(
 }
 
 /// The folder of a game file (`/`-separated, below the exe's folder) and the path of that folder.
-fn folder_of(game_root: &Path, rel: &str) -> Result<(Vec<String>, PathBuf)> {
+fn folder_of(exe_dir: &Path, rel: &str) -> Result<(Vec<String>, PathBuf)> {
     let mut comps = checked_rel(rel)?;
     comps.pop();
-    let path = comps.iter().fold(game_root.to_path_buf(), |p, c| p.join(c));
+    let path = comps.iter().fold(exe_dir.to_path_buf(), |p, c| p.join(c));
     Ok((comps, path))
 }
 
-/// The `doorstop_config.ini` in `dir` (below `game_root`): its spelling on disk and its state.
-fn config_in(game_root: &Path, dir: &[String]) -> Result<(String, FileState)> {
+/// The `doorstop_config.ini` in `dir` (below `exe_dir`): its spelling on disk and its state.
+fn config_in(exe_dir: &Path, dir: &[String]) -> Result<(String, FileState)> {
     let mut ini = dir.to_vec();
     ini.push(doorstop::CONFIG_NAME.to_owned());
-    let ini = real_case(game_root, &ini)?;
-    let state = match existing_target(game_root, &ini)? {
+    let ini = real_case(exe_dir, &ini)?;
+    let state = match existing_target(exe_dir, &ini)? {
         Some(p) => file_state(&p)?,
         None => FileState::Absent,
     };
@@ -771,7 +771,7 @@ fn bepinex_core(dir_path: &Path) -> Vec<String> {
 /// time is measured now, before `old` is undone: its config as the plan leaves it, and the
 /// `BepInEx/core` names that are not `old`'s files.
 pub(crate) fn loader_baselines(
-    game_root: &Path,
+    exe_dir: &Path,
     planned: &[GameFileAction],
     old: Option<&Ledger>,
 ) -> Result<Vec<LoaderBaseline>> {
@@ -794,8 +794,8 @@ pub(crate) fn loader_baselines(
             );
             continue;
         }
-        let (dir, dir_path) = folder_of(game_root, &a.rel_path)?;
-        let (ini_rel, on_disk) = config_in(game_root, &dir)?;
+        let (dir, dir_path) = folder_of(exe_dir, &a.rel_path)?;
+        let (ini_rel, on_disk) = config_in(exe_dir, &dir)?;
         let ini_sha256 = match planned
             .iter()
             .find(|p| p.rel_path.eq_ignore_ascii_case(&ini_rel))
@@ -832,7 +832,7 @@ pub(crate) fn loader_baselines(
     Ok(out)
 }
 
-/// Whether the Doorstop proxy at `path` (`rel` below `game_root`), which `ledger`'s install added
+/// Whether the Doorstop proxy at `path` (`rel` below `exe_dir`), which `ledger`'s install added
 /// and which still has the bytes it placed, now also serves someone else's loader, so that
 /// removing it would silently switch their mods off — a person who installs BepInEx by hand after
 /// us gets the very same `winhttp.dll`, so its digest says nothing. What does is something beside
@@ -843,7 +843,7 @@ pub(crate) fn loader_baselines(
 /// every `BepInEx/core` entry that is not ours counts. Uninstall then leaves the proxy (reported
 /// in `kept`). A proxy that is not a Doorstop (ReShade's `dxgi.dll`) serves no BepInEx: never kept.
 pub(crate) fn kept_for_their_loader(
-    game_root: &Path,
+    exe_dir: &Path,
     rel: &str,
     path: &Path,
     ledger: &Ledger,
@@ -857,8 +857,8 @@ pub(crate) fn kept_for_their_loader(
         .loader_baseline
         .iter()
         .find(|b| b.proxy.eq_ignore_ascii_case(rel));
-    let (dir, dir_path) = folder_of(game_root, rel)?;
-    match config_in(game_root, &dir) {
+    let (dir, dir_path) = folder_of(exe_dir, rel)?;
+    match config_in(exe_dir, &dir) {
         Ok((_, FileState::Absent)) => {}
         Ok((ini_rel, FileState::File { sha256 })) => {
             // Ours: our own file, with the digest the ledger holds for it. Never a `keep-existing`
@@ -919,7 +919,7 @@ fn places(ledger: &Ledger, dir: &[String], name: &str, added: bool) -> bool {
 /// now for the first time is measured now, before `old` is undone: the folder's names that are
 /// not `old`'s additions, at most [`PROXY_FOLDER_NAMES`].
 pub(crate) fn proxy_folders(
-    game_root: &Path,
+    exe_dir: &Path,
     planned: &[GameFileAction],
     m: &Manifest,
     old: Option<&Ledger>,
@@ -943,7 +943,7 @@ pub(crate) fn proxy_folders(
             out.push(carried.clone());
             continue;
         }
-        let (dir, dir_path) = folder_of(game_root, &a.rel_path)?;
+        let (dir, dir_path) = folder_of(exe_dir, &a.rel_path)?;
         let mut names = Vec::new();
         let mut capped = false;
         match std::fs::read_dir(&dir_path) {
@@ -1002,7 +1002,7 @@ fn can_carry_a_loader(name: &str, file_type: std::fs::FileType) -> bool {
 /// runs through it, and kept it fails every plain start of the game. The trade-off, as R42 binds
 /// it: a game update that adds a library or a folder there keeps the proxy too, and the
 /// uninstall says why (`kept_reasons`). No baseline (a ledger from before 0.5.0): never.
-pub(crate) fn proxy_folder_gained(game_root: &Path, rel: &str, ledger: &Ledger) -> Result<bool> {
+pub(crate) fn proxy_folder_gained(exe_dir: &Path, rel: &str, ledger: &Ledger) -> Result<bool> {
     let Some(b) = ledger
         .proxy_folders
         .iter()
@@ -1010,7 +1010,7 @@ pub(crate) fn proxy_folder_gained(game_root: &Path, rel: &str, ledger: &Ledger) 
     else {
         return Ok(false);
     };
-    let (dir, dir_path) = folder_of(game_root, rel)?;
+    let (dir, dir_path) = folder_of(exe_dir, rel)?;
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let orphaned_ue4ss = ledger
         .game_files
@@ -1077,7 +1077,7 @@ fn other_doorstop(dir_path: &Path, ours: &str) -> Option<String> {
 /// A proxy already there is the replaced integration's own (`state_before` maps it to absent):
 /// the plan changes nothing about how the game starts, and is not refused for it.
 fn refuse_reviving_their_loader(
-    game_root: &Path,
+    exe_dir: &Path,
     proxy: &GameFileAction,
     ours: &[u8],
     planned: &[GameFileAction],
@@ -1087,10 +1087,10 @@ fn refuse_reviving_their_loader(
         return Ok(());
     };
     let comps = checked_rel(&proxy.rel_path)?;
-    if existing_target(game_root, &comps)?.is_some_and(|p| std::fs::symlink_metadata(p).is_ok()) {
+    if existing_target(exe_dir, &comps)?.is_some_and(|p| std::fs::symlink_metadata(p).is_ok()) {
         return Ok(());
     }
-    let (dir, dir_path) = folder_of(game_root, &proxy.rel_path)?;
+    let (dir, dir_path) = folder_of(exe_dir, &proxy.rel_path)?;
     let name = comps.last().map(String::as_str).unwrap_or_default();
     if let Some(other) = other_doorstop(&dir_path, name) {
         let base: String = dir.iter().map(|c| format!("{c}/")).collect();
@@ -1118,7 +1118,7 @@ fn refuse_reviving_their_loader(
     if !target_exists(&dir_path, &target, platform) {
         return Ok(());
     }
-    let file = real_case(game_root, &ini).map_or(ini_rel, |r| r.join("/"));
+    let file = real_case(exe_dir, &ini).map_or(ini_rel, |r| r.join("/"));
     Err(LauncherError::new(codes::SWITCHED_OFF_LOADER)
         .with("file", file)
         .with("target", target))
@@ -1290,7 +1290,7 @@ pub(crate) fn plan_install_with(
     }
     let exe = game.exe_components()?;
     let exe_rel = exe.join("/");
-    let game_root = game.game_root()?;
+    let exe_dir = game.exe_dir()?;
     let game_dir = canonical_dir(&game.dir)?;
 
     if m.target.exe != "*" && !m.target.exe.eq_ignore_ascii_case(&exe_rel) {
@@ -1367,20 +1367,20 @@ pub(crate) fn plan_install_with(
     // update that moved the program leaves them in the folder the ledger names, where install
     // undoes them ([`crate::install`]), and nothing here is theirs.
     let here = match &existing {
-        Some(l) if crate::install::placed_in(game, l, &game_root)? => Some(l),
+        Some(l) if crate::install::placed_in(game, l, &exe_dir)? => Some(l),
         _ => None,
     };
 
-    let exe_path = game_root.join(game.exe_file_name()?);
+    let exe_path = exe_dir.join(game.exe_file_name()?);
     let policy = LoaderPolicy::of(m);
     let community = how.provenance == Provenance::Community;
     // A foreign loader a ledger of Astra's own holds in its backup, kept as `replace` (10a).
     let mut loader_in_backup = false;
     let mut game_files = Vec::new();
     for f in &pkg.game_files {
-        let real = real_case(&game_root, &f.rel)?;
+        let real = real_case(&exe_dir, &f.rel)?;
         let rel = real.join("/");
-        let path = existing_target(&game_root, &real)?;
+        let path = existing_target(&exe_dir, &real)?;
         let (state, in_backup) = match &path {
             Some(path) => state_before(path, &rel, here, after)?,
             None => (FileState::Absent, false),
@@ -1459,7 +1459,7 @@ pub(crate) fn plan_install_with(
         for (f, a) in pkg.game_files.iter().zip(&game_files) {
             if a.action == GameAction::Add && is_loader_proxy(&a.rel_path) {
                 let ours = pkg.read(&mut pkg.archive()?, f)?;
-                refuse_reviving_their_loader(&game_root, a, &ours, &game_files, &game.platform)?;
+                refuse_reviving_their_loader(&exe_dir, a, &ours, &game_files, &game.platform)?;
             }
         }
     }
@@ -1471,7 +1471,7 @@ pub(crate) fn plan_install_with(
         let (rel, name) = (rel.to_ascii_lowercase(), name.to_ascii_lowercase());
         rel == name || rel.starts_with(&format!("{name}/"))
     };
-    let former_files: Vec<FormerFile> = former::former_set(&game_root)
+    let former_files: Vec<FormerFile> = former::former_set(&exe_dir)
         .into_iter()
         .filter(|f| {
             !game_files.iter().any(|g| names(&g.rel_path, &f.name))
@@ -1505,7 +1505,7 @@ pub(crate) fn plan_install_with(
         integration: m.integration.clone(),
         source_sha256: pkg.sha256().to_owned(),
         profile_dir,
-        game_dir: crate::paths::plain(&game_root),
+        game_dir: crate::paths::plain(&exe_dir),
         profile_files: pkg.profile_files.len() as u32,
         profile_bytes: pkg.profile_files.iter().map(|f| f.size).sum(),
         game_files,

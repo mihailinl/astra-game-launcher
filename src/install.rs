@@ -182,7 +182,7 @@ pub fn install_in(
         return Err(stale("plan"));
     }
     refuse_if_running(&game.exe_file_name()?)?;
-    let game_root = game.game_root()?;
+    let exe_dir = game.exe_dir()?;
 
     let old = ledger::read(&profile)?;
     // The folder the replaced integration placed its files in, which is this plan's only when
@@ -191,10 +191,10 @@ pub fn install_in(
     let old_root = old.as_ref().map(|l| placed_root(game, l)).transpose()?;
     let here = old
         .as_ref()
-        .filter(|_| old_root.as_ref().is_none_or(|r| *r == game_root));
+        .filter(|_| old_root.as_ref().is_none_or(|r| *r == exe_dir));
     // Measured before the replaced integration is undone, which may take files from that folder.
-    let loader_baseline = loader_baselines(&game_root, &plan.game_files, here)?;
-    let proxy_folders = proxy_folders(&game_root, &plan.game_files, pkg.manifest(), here)?;
+    let loader_baseline = loader_baselines(&exe_dir, &plan.game_files, here)?;
+    let proxy_folders = proxy_folders(&exe_dir, &plan.game_files, pkg.manifest(), here)?;
     // The replaced integration's packs this plan hands the companion again: their tombstones are
     // held back below, and owed until this install's own ledger records the packs.
     let mut handed_over: Option<&Ledger> = None;
@@ -231,7 +231,7 @@ pub fn install_in(
         }
         // What an older Astra left beside the program, and no ledger names: gone before ours
         // arrive.
-        remove_former(&game_root, &plan.former_files)?;
+        remove_former(&exe_dir, &plan.former_files)?;
         let ledger = new_ledger(pkg, plan, game, &accept, loader_baseline, proxy_folders)?;
         ledger::write(&profile, &ledger)?;
         Ok(ledger)
@@ -243,7 +243,7 @@ pub fn install_in(
         }
     })?;
 
-    match place(pkg, plan, &profile, &game_root, ctx) {
+    match place(pkg, plan, &profile, &exe_dir, ctx) {
         Ok(()) => {
             // The replaced install's accessory files this one no longer ships: only now, when
             // this install's `accessories.toml` (written last) names none of them. Best effort: a
@@ -256,7 +256,7 @@ pub fn install_in(
             Ok(ledger)
         }
         Err(e) => {
-            let _ = uninstall_ledger(&profile, game, &game_root, &ledger, &[], None);
+            let _ = uninstall_ledger(&profile, game, &exe_dir, &ledger, &[], None);
             // An accessory file the update would have written again and had not yet still has
             // the replaced install's digest: that install's record removes it, and the folder
             // with it, as this install's own rollback cannot.
@@ -331,7 +331,7 @@ fn place(
     pkg: &GiPackage,
     plan: &InstallPlan,
     profile: &Path,
-    game_root: &Path,
+    exe_dir: &Path,
     ctx: &Ctx,
 ) -> Result<()> {
     let mut ar = pkg.archive()?;
@@ -363,7 +363,7 @@ fn place(
             return Err(stale("game-files"));
         }
         // The plan's spelling: an existing case variant is the file Windows and Wine would load.
-        let target = prepare_target(game_root, &checked_rel(&a.rel_path)?)?;
+        let target = prepare_target(exe_dir, &checked_rel(&a.rel_path)?)?;
         let current = file_state(&target)?;
         match a.action {
             GameAction::Add => {
@@ -432,12 +432,12 @@ fn place(
 pub(crate) fn uninstall_ledger(
     profile: &Path,
     game: &GameTarget,
-    game_root: &Path,
+    exe_dir: &Path,
     ledger: &Ledger,
     readd: &[GameFileAction],
     again: Option<&InstallPlan>,
 ) -> Result<UninstallReport> {
-    let mut report = undo_game(profile, game, game_root, ledger, readd)?;
+    let mut report = undo_game(profile, game, exe_dir, ledger, readd)?;
 
     // The Doorstop 3 entry shim a Play wrote beside the preloader is in no ledger: it goes first,
     // so the folder it was in can empty out below.
@@ -479,7 +479,7 @@ pub(crate) fn uninstall_ledger(
 fn undo_game(
     profile: &Path,
     game: &GameTarget,
-    game_root: &Path,
+    exe_dir: &Path,
     ledger: &Ledger,
     readd: &[GameFileAction],
 ) -> Result<UninstallReport> {
@@ -526,7 +526,7 @@ fn undo_game(
     for g in ledger.game_files.iter().rev() {
         let comps = checked_rel(&g.rel)?;
         // A link where our file was is never followed: that file is not ours to touch now.
-        let found = existing_target(game_root, &comps).and_then(|t| match t {
+        let found = existing_target(exe_dir, &comps).and_then(|t| match t {
             Some(t) => file_state(&t).map(|s| Some((t, s))),
             None => Ok(None),
         });
@@ -548,7 +548,7 @@ fn undo_game(
                 FileState::File { sha256 }
                     if sha256 == g.sha256
                         && !readded(&g.rel)
-                        && kept_for_their_loader(game_root, &g.rel, &target, ledger)? =>
+                        && kept_for_their_loader(exe_dir, &g.rel, &target, ledger)? =>
                 {
                     report.kept.push(g.rel.clone());
                     if let Some(stem) = Path::new(&g.rel).file_stem() {
@@ -560,7 +560,7 @@ fn undo_game(
                 FileState::File { sha256 }
                     if sha256 == g.sha256
                         && !readded(&g.rel)
-                        && proxy_folder_gained(game_root, &g.rel, ledger)? =>
+                        && proxy_folder_gained(exe_dir, &g.rel, ledger)? =>
                 {
                     report.kept.push(g.rel.clone());
                     report
@@ -584,7 +584,7 @@ fn undo_game(
                     // took it for the player's): never put back. Ours goes, as an `add` would.
                     FileState::File { sha256 }
                         if sha256 == g.sha256
-                            && backup.is_some_and(|b| backup_is_former(game_root, &g.rel, b)) =>
+                            && backup.is_some_and(|b| backup_is_former(exe_dir, &g.rel, b)) =>
                     {
                         fs::remove_file(&target).map_err(|e| LauncherError::io_at(&e, &target))?;
                         report.removed.push(g.rel.clone());
@@ -608,7 +608,7 @@ fn undo_game(
                     // Astra's own file, which is never put back anyway.
                     FileState::Absent => {
                         replaced_gone |=
-                            !backup.is_some_and(|b| backup_is_former(game_root, &g.rel, b));
+                            !backup.is_some_and(|b| backup_is_former(exe_dir, &g.rel, b));
                     }
                 }
             }
@@ -649,26 +649,26 @@ fn undo_game(
 
 /// Whether the backup `b` of the game file `rel` holds a file an older Astra left there rather than
 /// the player's (`crate::former`'s rules exactly, beside the file as the game folder is now).
-fn backup_is_former(game_root: &Path, rel: &str, b: &LedgerBackup) -> bool {
+fn backup_is_former(exe_dir: &Path, rel: &str, b: &LedgerBackup) -> bool {
     let Ok(mut comps) = checked_rel(rel) else {
         return false;
     };
     let Some(name) = comps.pop() else {
         return false;
     };
-    let dir = comps.iter().fold(game_root.to_path_buf(), |p, c| p.join(c));
+    let dir = comps.iter().fold(exe_dir.to_path_buf(), |p, c| p.join(c));
     former::former_kind(&dir, &name, &b.sha256).is_some()
 }
 
 /// Removes, beside the game's program, what an older Astra left there and the plan lists — each
 /// hashed again right before, and removed only while it is exactly what the plan showed
 /// (`plan-stale` otherwise). Never backed up: Astra's own, never the player's.
-fn remove_former(game_root: &Path, former: &[FormerFile]) -> Result<()> {
+fn remove_former(exe_dir: &Path, former: &[FormerFile]) -> Result<()> {
     for f in former {
-        match former::remove_exact(game_root, &f.rel_path, f.kind, &f.sha256) {
+        match former::remove_exact(exe_dir, &f.rel_path, f.kind, &f.sha256) {
             Ok(former::Removal::Removed | former::Removal::Absent) => {}
             Ok(former::Removal::Changed) => return Err(stale(&f.rel_path)),
-            Err(e) => return Err(LauncherError::io_at(&e, &game_root.join(&f.rel_path))),
+            Err(e) => return Err(LauncherError::io_at(&e, &exe_dir.join(&f.rel_path))),
         }
     }
     Ok(())
@@ -678,18 +678,18 @@ fn remove_former(game_root: &Path, former: &[FormerFile]) -> Result<()> {
 /// ledger governs its own files), for an uninstall: each hashed again right before, and removed
 /// only while it is exactly what was judged. Best effort: the integration is already gone, and a
 /// file that cannot be removed is only not reported.
-fn sweep_former(game_root: &Path, ledger: &Ledger) -> Vec<String> {
+fn sweep_former(exe_dir: &Path, ledger: &Ledger) -> Vec<String> {
     let names = |rel: &str, name: &str| {
         let (rel, name) = (rel.to_ascii_lowercase(), name.to_ascii_lowercase());
         rel == name || rel.starts_with(&format!("{name}/"))
     };
     let mut removed = Vec::new();
-    for f in former::former_set(game_root) {
+    for f in former::former_set(exe_dir) {
         if ledger.game_files.iter().any(|g| names(&g.rel, &f.name)) {
             continue;
         }
         if let Ok(former::Removal::Removed) =
-            former::remove_exact(game_root, &f.name, f.kind, &f.sha256)
+            former::remove_exact(exe_dir, &f.name, f.kind, &f.sha256)
         {
             removed.push(f.name);
         }
@@ -729,8 +729,8 @@ fn remove_tree_no_follow(p: &Path) -> Result<()> {
 }
 
 /// `${game}` for an uninstall: the exe's folder, even when the exe itself is gone.
-fn game_root_for_uninstall(game: &GameTarget) -> Result<PathBuf> {
-    match game.game_root() {
+fn exe_dir_for_uninstall(game: &GameTarget) -> Result<PathBuf> {
+    match game.exe_dir() {
         Ok(r) => Ok(r),
         Err(e) if e.code == codes::EXE_NOT_FOUND => {
             let comps = game.exe_components()?;
@@ -744,7 +744,7 @@ fn game_root_for_uninstall(game: &GameTarget) -> Result<PathBuf> {
 
 /// The exe folder the ledger recorded at install, when it still exists and lies inside the same
 /// game folder `game` names; `None` otherwise.
-fn recorded_game_root(game: &GameTarget, ledger: &Ledger) -> Option<PathBuf> {
+fn recorded_exe_dir(game: &GameTarget, ledger: &Ledger) -> Option<PathBuf> {
     let current = canonical_dir(&game.dir).ok()?;
     let recorded = canonical_dir(&ledger.game.dir).ok()?;
     if recorded != current {
@@ -762,16 +762,16 @@ fn recorded_game_root(game: &GameTarget, ledger: &Ledger) -> Option<PathBuf> {
 /// restore or an update's undo to another folder while ours stay behind. Trusted only inside the
 /// same game folder.
 pub(crate) fn placed_root(game: &GameTarget, ledger: &Ledger) -> Result<PathBuf> {
-    match recorded_game_root(game, ledger) {
+    match recorded_exe_dir(game, ledger) {
         Some(root) => Ok(root),
-        None => game_root_for_uninstall(game),
+        None => exe_dir_for_uninstall(game),
     }
 }
 
-/// Whether `ledger`'s game files are in `game_root`, the folder of the program `game` names
+/// Whether `ledger`'s game files are in `exe_dir`, the folder of the program `game` names
 /// today ([`placed_root`]): only then does planning read them there, as the files it replaces.
-pub(crate) fn placed_in(game: &GameTarget, ledger: &Ledger, game_root: &Path) -> Result<bool> {
-    Ok(placed_root(game, ledger)? == game_root)
+pub(crate) fn placed_in(game: &GameTarget, ledger: &Ledger, exe_dir: &Path) -> Result<bool> {
+    Ok(placed_root(game, ledger)? == exe_dir)
 }
 
 /// Removes an installed integration: restores the game files, the Proton override and the
@@ -807,9 +807,9 @@ pub fn uninstall_with(
             return Err(LauncherError::new(codes::NOT_INSTALLED));
         };
         refuse_if_running(&game.exe_file_name()?)?;
-        let game_root = placed_root(game, &ledger)?;
-        let mut report = uninstall_ledger(&profile, game, &game_root, &ledger, &[], None)?;
-        report.former_removed = sweep_former(&game_root, &ledger);
+        let exe_dir = placed_root(game, &ledger)?;
+        let mut report = uninstall_ledger(&profile, game, &exe_dir, &ledger, &[], None)?;
+        report.former_removed = sweep_former(&exe_dir, &ledger);
         // The player's answer to "play with your mods?" goes with the install, so a reinstall asks
         // again. An update keeps it (it never comes through here). Best effort: the integration is
         // gone already, and a choice left behind only means the next install does not ask.
@@ -855,9 +855,9 @@ pub fn restore_game_files(profile_dir: &Path, game: &GameTarget) -> Result<Unins
         return Err(LauncherError::new(codes::NOT_INSTALLED));
     };
     refuse_if_running(&game.exe_file_name()?)?;
-    let game_root = placed_root(game, &ledger)?;
-    let mut report = undo_game(&profile, game, &game_root, &ledger, &[])?;
-    report.former_removed = sweep_former(&game_root, &ledger);
+    let exe_dir = placed_root(game, &ledger)?;
+    let mut report = undo_game(&profile, game, &exe_dir, &ledger, &[])?;
+    report.former_removed = sweep_former(&exe_dir, &ledger);
     // A file we replaced whose original is not back (and is no older Astra's file): its backup
     // stays, recorded, while it still holds what was backed up.
     let mut held = Vec::new();
@@ -872,7 +872,7 @@ pub fn restore_game_files(profile_dir: &Path, game: &GameTarget) -> Result<Unins
         if report.restored.contains(&g.rel) || report.not_restored.contains(&g.rel) {
             continue;
         }
-        let back = existing_target(&game_root, &checked_rel(&g.rel)?)
+        let back = existing_target(&exe_dir, &checked_rel(&g.rel)?)
             .ok()
             .flatten()
             .and_then(|t| file_state(&t).ok())

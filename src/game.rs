@@ -107,7 +107,7 @@ impl GameTarget {
     }
 
     /// `${game}`: the folder holding the exe, canonical. The exe must exist.
-    pub(crate) fn game_root(&self) -> Result<PathBuf> {
+    pub(crate) fn exe_dir(&self) -> Result<PathBuf> {
         let comps = self.exe_components()?;
         let dir = canonical_dir(&self.dir)?;
         let mut exe = dir.clone();

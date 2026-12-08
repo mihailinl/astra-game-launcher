@@ -908,8 +908,8 @@ pub fn prepare_launch_with(
             return Err(needs_reinstall(&f.rel));
         }
     }
-    let game_root = game.game_root()?;
-    let exe_machine = doorstop::pe_machine_of_file(&game_root.join(game.exe_file_name()?));
+    let exe_dir = game.exe_dir()?;
+    let exe_machine = doorstop::pe_machine_of_file(&exe_dir.join(game.exe_file_name()?));
     // Only a launch through Doorstop added a proxy another mod manager's Doorstop can stand in
     // for. A package that starts another kind of proxy (ReShade's `dxgi.dll`) has none to share.
     let through_doorstop = doorstop::launch_options(&m.launch.args).is_some();
@@ -924,7 +924,7 @@ pub fn prepare_launch_with(
         if g.action == GameAction::KeepExisting {
             continue;
         }
-        let path = existing_target(&game_root, &checked_rel(&g.rel)?)?;
+        let path = existing_target(&exe_dir, &checked_rel(&g.rel)?)?;
         let state = match &path {
             Some(p) => file_state(p)?,
             None => FileState::Absent,
@@ -1063,20 +1063,20 @@ pub fn prepare_launch_with(
     let flavor = Flavor::of(&game.platform);
     let x = Expander {
         profile: path_text(&plain(&profile), flavor)?,
-        game: path_text(&plain(&game_root), flavor)?,
+        game: path_text(&plain(&exe_dir), flavor)?,
         vars,
         backslashes: flavor == Flavor::Proton || matches!(game.platform, Platform::Windows),
     };
     // The manifest's arguments, then the Doorstop options that keep a `doorstop_config.ini` that
     // is not ours (a shared loader's, one kept beside our proxy) out of the session. With mods,
     // the manifest's own Doorstop options give way to this Play's ([`doorstop_with_mods`]).
-    let foreign_config = foreign_config(&game_root, &game_files)?;
+    let foreign_config = foreign_config(&exe_dir, &game_files)?;
     let with_mods = match &mods {
         Some(w) => Some(doorstop_with_mods(
             w,
             &x,
             flavor,
-            &game_root,
+            &exe_dir,
             &game_files,
             exe_machine,
         )?),
@@ -1084,7 +1084,7 @@ pub fn prepare_launch_with(
     };
     // Without mods, the manifest's Doorstop options are spoken in the generation of the proxy the
     // game will load: a shared Doorstop 3 proxy takes its own names ([`doorstop::translate_args`]).
-    let manifest_args = match loader_in_front(&game_root, &game_files)?.1 {
+    let manifest_args = match loader_in_front(&exe_dir, &game_files)?.1 {
         Some((rel, bytes)) if through_doorstop => {
             let generation = doorstop::generation(&bytes).unwrap_or(doorstop::Generation::V4);
             doorstop::translate_args(&m.launch.args, generation)
@@ -1113,7 +1113,7 @@ pub fn prepare_launch_with(
     // beside the preloader, which calls the preloader's own entry.
     if with_mods.is_none()
         && through_doorstop
-        && let Some((_, bytes)) = loader_in_front(&game_root, &game_files)?.1
+        && let Some((_, bytes)) = loader_in_front(&exe_dir, &game_files)?.1
         && let Some(generation) = doorstop::generation(&bytes)
     {
         doorstop3_entry::prepare(&profile, &x.profile, generation, &mut args)?;
@@ -1231,7 +1231,7 @@ pub fn prepare_launch_with(
                 .iter()
                 .map(|(k, v)| Ok((k.clone(), x.expand(v)?)))
                 .collect::<Result<Vec<_>>>()?;
-            let exe = plain(&game_root.join(&exe_file));
+            let exe = plain(&exe_dir.join(&exe_file));
             let (program, args, env) = match &wine {
                 // The integration's Wine overrides ride `WINEDLLOVERRIDES`, with Doorstop's
                 // `winhttp` when it loads the game's proxy (a Steam launch carries that in the
@@ -1253,7 +1253,7 @@ pub fn prepare_launch_with(
                 program,
                 args,
                 env,
-                cwd: Some(plain(&game_root)),
+                cwd: Some(plain(&exe_dir)),
                 warnings: Vec::new(),
                 sandbox_grant: None,
                 gate: Some(gate(None, None, None)),
@@ -1357,7 +1357,7 @@ type ProxyRead = (String, Vec<u8>);
 /// shared one, never a kept one) that is still a readable file, as (the first one's name, what
 /// was read: its name and bytes).
 fn loader_in_front(
-    game_root: &Path,
+    exe_dir: &Path,
     game_files: &[LedgerGameFile],
 ) -> Result<(String, Option<ProxyRead>)> {
     let proxies: Vec<&LedgerGameFile> = game_files
@@ -1366,7 +1366,7 @@ fn loader_in_front(
         .collect();
     let first = proxies.first().map(|g| g.rel.clone()).unwrap_or_default();
     for g in &proxies {
-        if let Some(p) = existing_target(game_root, &checked_rel(&g.rel)?)?
+        if let Some(p) = existing_target(exe_dir, &checked_rel(&g.rel)?)?
             && let Some(bytes) = doorstop::read_proxy(&p)
         {
             return Ok((first, Some((g.rel.clone(), bytes))));
@@ -1382,12 +1382,12 @@ fn doorstop_with_mods(
     w: &crate::mods::play::WithMods,
     x: &Expander,
     flavor: Flavor,
-    game_root: &Path,
+    exe_dir: &Path,
     game_files: &[LedgerGameFile],
     exe_machine: Option<u16>,
 ) -> Result<(Vec<String>, String)> {
     let changed = |rel: &str| LauncherError::new(codes::SHARED_LOADER_CHANGED).with("file", rel);
-    let (first, now) = loader_in_front(game_root, game_files)?;
+    let (first, now) = loader_in_front(exe_dir, game_files)?;
     let Some((rel, bytes)) = now else {
         return Err(changed(&first));
     };
@@ -1446,10 +1446,10 @@ fn steam_warnings(game: &GameTarget, appid: u32) -> Vec<String> {
 /// Whether the `doorstop_config.ini` Doorstop reads where the game starts (the exe's folder, the
 /// working folder of every start) is someone else's: there, and not our own file unchanged. A
 /// link or a folder in its place is not ours either.
-fn foreign_config(game_root: &Path, game_files: &[LedgerGameFile]) -> Result<bool> {
-    let ini = real_case(game_root, &[doorstop::CONFIG_NAME.to_owned()])?;
+fn foreign_config(exe_dir: &Path, game_files: &[LedgerGameFile]) -> Result<bool> {
+    let ini = real_case(exe_dir, &[doorstop::CONFIG_NAME.to_owned()])?;
     let rel = ini.join("/");
-    let state = match existing_target(game_root, &ini).and_then(|p| match p {
+    let state = match existing_target(exe_dir, &ini).and_then(|p| match p {
         Some(p) => file_state(&p),
         None => Ok(FileState::Absent),
     }) {

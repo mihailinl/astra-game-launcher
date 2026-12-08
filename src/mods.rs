@@ -626,7 +626,7 @@ pub(crate) struct Placed {
     /// The folder detection runs on, canonical: `{source}` for the game folder.
     game_dir: PathBuf,
     /// `${game}`, the folder holding the program: where Astra's own game files are.
-    game_root: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
 }
 
 impl Placed {
@@ -640,7 +640,7 @@ impl Placed {
             code,
             bindings,
             game_dir,
-            game_root: game.game_root().ok(),
+            exe_dir: game.exe_dir().ok(),
         })
     }
 }
@@ -990,8 +990,8 @@ fn usable(p: &Path) -> bool {
 /// BepInEx (`BepInEx/core/…`, 0.5.0's rule), an older runner's UE4SS (`ue4ss/…`). A recognising
 /// file directly beside the program (UE4SS 2's) is Astra's only when the ledger placed that very
 /// file: every runner puts its proxy beside the program.
-fn astra_placed(ledger: Option<&Ledger>, game_root: Option<&Path>, files: &[PathBuf]) -> bool {
-    let (Some(ledger), Some(game_root)) = (ledger, game_root) else {
+fn astra_placed(ledger: Option<&Ledger>, exe_dir: Option<&Path>, files: &[PathBuf]) -> bool {
+    let (Some(ledger), Some(exe_dir)) = (ledger, exe_dir) else {
         return false;
     };
     let placed: Vec<String> = ledger
@@ -1000,7 +1000,7 @@ fn astra_placed(ledger: Option<&Ledger>, game_root: Option<&Path>, files: &[Path
         .map(|g| g.rel.to_ascii_lowercase())
         .collect();
     files.iter().any(|f| {
-        let Ok(rel) = f.strip_prefix(game_root) else {
+        let Ok(rel) = f.strip_prefix(exe_dir) else {
             return false;
         };
         let rel: Vec<String> = rel
@@ -1161,7 +1161,7 @@ pub(crate) fn judge(
                     let Some(kind) = LoaderKind::of_id(&r.id) else {
                         continue;
                     };
-                    if c.game_folder && astra_placed(ledger, p.game_root.as_deref(), &r.files) {
+                    if c.game_folder && astra_placed(ledger, p.exe_dir.as_deref(), &r.files) {
                         continue;
                     }
                     let loader = mods.loader(&r.id);
@@ -1316,11 +1316,11 @@ pub(crate) fn discover(
     {
         added_root(&look, root, &mut candidates);
     }
-    if let Ok(game_root) = game.game_root() {
+    if let Ok(exe_dir) = game.exe_dir() {
         candidates.push(Candidate {
             manager: ModManager::Manual,
             profile: String::new(),
-            root: game_root,
+            root: exe_dir,
             game_folder: true,
         });
     }
@@ -1442,7 +1442,7 @@ mod tests {
             code,
             bindings: Bindings::new(),
             game_dir: PathBuf::from("/nonexistent"),
-            game_root: None,
+            exe_dir: None,
         }
     }
 
