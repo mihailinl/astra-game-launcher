@@ -947,12 +947,16 @@ to = "${game_root}/mods/modAstra/content/blob0.bundle"
 - It goes exactly where `${game}` may: a `[[game_files]]` destination, under the same rules (the
   path jail, a link on the way refused, a player's file backed up and put back — `replace` — for
   Astra's own integrations and `foreign-file` for a community one, the community folder rule read
-  from the install folder: `${game_root}/<name>` or `${game_root}/<id>/…`). Never a `[[files]]`
+  from the install folder: `${game_root}/<name>` or `${game_root}/<id>/…`). A community
+  integration's own `<id>` folder, below `${game}` or `${game_root}`, is claimed whole: it must be
+  absent or already its own (`game-folder-taken{folder}`, in any letter case), since an id may be a
+  folder the game has (Cyberpunk 2077's `r6`, Palworld's `Pal`). Never a `[[files]]`
   destination (`path-escapes{reason=files-go-into-the-profile}`) and never a launch argument,
   environment value or `[[config_writes]]` value
   (`unknown-placeholder{name=game_root, reason=a-game-files-destination-only}`).
 - The program's folder is always inside the install folder: one reached through a link out of it
   is refused before anything is planned (`path-escapes{path, reason=program-outside-game-root}`).
+  Uninstall and the restore refuse it too, where 0.8.0 went ahead in such a folder.
 - **One file, one spelling.** A `${game_root}` path that lies in the program's folder (compared on
   disk, never by spelling) is that `${game}` file: the plan and the ledger record it below the
   program's folder, as before. Anything else is recorded as `${game_root}/<path>`
@@ -962,7 +966,7 @@ to = "${game_root}/mods/modAstra/content/blob0.bundle"
   `manifest-invalid{key=game_files, detail}`.
 - A ledger with a `${game_root}` file is schema 7: an older launcher would look for it below the
   program's folder, find nothing, and leave it in the game at uninstall, so it refuses the ledger
-  (`schema-too-new`) instead. Its backups go below `astra-launcher-backup/game-root/`.
+  (`schema-too-new`) instead. So is one with a file recorded as a known loader's (below). Its backups go below `astra-launcher-backup/game-root/`.
 - Every launcher before 0.9.0 refuses the placeholder (`unknown-placeholder`): launcher 0.8.0 is
   Astra 0.2.9's, so a release that uses it needs `min_astra` 0.2.10, and `gi-probe compat` says so.
 
@@ -994,16 +998,28 @@ to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
   question: RED4ext refuses a plugin built for another one itself.
 - Without a RED4ext, the package's loader files are placed as ours and removed at uninstall, as any
   game file. A `winmm.dll` that is not RED4ext's, or RED4ext's loader with no `RED4ext.dll`, is
-  `foreign-loader{file}` as before.
+  `foreign-loader{file}` as before. A package ships RED4ext only with BOTH files (its loader, which
+  must be RED4ext's, and `RED4ext.dll`): one with a `winmm.dll` alone is never shared with anybody's
+  RED4ext.
+- The plan records which files are RED4ext's (`GameFileAction::loader`, `LedgerGameFile::loader` =
+  `red4ext`; absent for every other file — a Doorstop is judged by its bytes as before), and Play
+  and uninstall read that record, never the file's name again.
+- **Ours stays while their plugins load through it.** At uninstall, a RED4ext we placed stays —
+  both files, listed in `kept` with `kept_reasons` = `serves-other-plugins` — once
+  `${game_root}/red4ext/plugins/` holds anything that is not one of the install's own plugin
+  folders (the player's ArchiveXL, TweakXL…), or once one of the two is no longer ours. Never one
+  without the other.
 - Play checks the player's RED4ext is still whole: its loader gone or no longer RED4ext's, or
   `RED4ext.dll` gone, is `shared-loader-changed{file=winmm.dll}`. A RED4ext the player installs
   over ours (both files) is theirs from that Play on, and uninstall leaves it.
 - **The plugin's folder is claimed.** A folder the package's files go in directly below a known
-  loader's plugin folder (`${game_root}/red4ext/plugins/<name>/`) that exists and is not this
-  integration's (no file of its installed ledger below it) is `plugin-folder-taken{folder}` (the
-  folder as the plan spells it). The last uninstall removes the folder once nothing is left in it;
-  one something stays in (a file the plugin wrote) keeps `.astra-launcher-left.holds` naming the
-  integration, so a later install of it takes the folder back and no other integration's can.
+  loader's plugin folder (`${game_root}/red4ext/plugins/<name>/`) that exists, in any letter case,
+  and is not this integration's (no file of its installed ledger below it, no hold of it inside)
+  is `game-folder-taken{folder}` (the folder as the plan spells it); the install claims it by
+  creating it. The last uninstall removes the folder once nothing is left in it; one something
+  stays in (a file the plugin wrote) keeps `.astra-launcher-left.holds` naming the integration, so
+  a later install of it takes the folder back and no other integration's can — the accessory
+  packs' rule, one helper for both (`companion_root`). A link on the way is never acted through.
 
 ## Safety rules the code enforces
 
