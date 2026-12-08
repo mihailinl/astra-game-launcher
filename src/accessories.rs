@@ -782,12 +782,7 @@ pub(crate) fn prune(profile: &Path, old: &Ledger, new: &AccessoriesPlan) -> Resu
         {
             continue;
         }
-        let dropped: Vec<LedgerFile> = pack
-            .files
-            .iter()
-            .filter(|f| !placed.files.iter().any(|n| n.rel == f.rel))
-            .cloned()
-            .collect();
+        let dropped = dropped(&pack.files, &placed.files);
         remove_ours(
             &dir,
             &pack.pack,
@@ -797,6 +792,19 @@ pub(crate) fn prune(profile: &Path, old: &Ledger, new: &AccessoriesPlan) -> Resu
         remove_emptied_folders(&dir, &dropped);
     }
     Ok(())
+}
+
+/// The files of `old` that `new` no longer places. Compared in any letter case, as the package
+/// dedupes destinations: on Windows and macOS `hat.glb` opens the update's `Hat.glb`, which has
+/// our digest when only the name's case changed, so it must never count as dropped.
+fn dropped(old: &[LedgerFile], new: &[AccessoryFile]) -> Vec<LedgerFile> {
+    old.iter()
+        .filter(|f| {
+            let rel = f.rel.to_lowercase();
+            !new.iter().any(|n| n.rel.to_lowercase() == rel)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Removes the folders below `dir` that `files` were in, deepest first, each only when it is now
@@ -822,6 +830,30 @@ fn remove_emptied_folders(dir: &Path, files: &[LedgerFile]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model an update renames only by case is no dropped file: on a disk that folds case its
+    /// old path IS the new file, and pruning it would delete what the new toml names.
+    #[test]
+    fn a_case_only_rename_is_not_dropped() {
+        let old = |rel: &str| LedgerFile {
+            rel: rel.to_owned(),
+            sha256: "ab".to_owned(),
+        };
+        let new = |rel: &str| AccessoryFile {
+            rel: rel.to_owned(),
+            sha256: "ab".to_owned(),
+            size: 1,
+        };
+        let gone = dropped(
+            &[old("hat.glb"), old("Boots/Boot.glb"), old("cape.glb")],
+            &[
+                new("Hat.glb"),
+                new("boots/boot.glb"),
+                new("accessories.toml"),
+            ],
+        );
+        assert_eq!(gone, [old("cape.glb")]);
+    }
 
     /// The folder is claimed by creating it: a folder that is there already with no hold of this
     /// integration — another integration's install that won the `create_dir` a moment before and
