@@ -63,8 +63,8 @@ use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::companion_root::{
-    PlannedRoot, check_root, existing_dir, folder_id_ok, holds_in, open_recorded_root, plan_root,
-    profile_alive, remove_hold, same_root, write_hold, write_hold_named,
+    LEFT_HOLD, PlannedRoot, check_root, existing_dir, folder_id_ok, holds_in, open_recorded_root,
+    plan_root, profile_alive, remove_hold, same_root, write_hold, write_hold_named,
 };
 use crate::ctx::Ctx;
 use crate::error::{LauncherError, Result, codes};
@@ -189,9 +189,6 @@ struct Hold {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     left: bool,
 }
-
-/// [`Hold::left`]'s name: one per folder, whichever profile wrote it.
-const LEFT_HOLD: &str = ".astra-launcher-left.holds";
 
 fn invalid(reason: &str) -> LauncherError {
     LauncherError::new(codes::ACCESSORY_PACK_INVALID).with("reason", reason)

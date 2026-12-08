@@ -290,6 +290,11 @@ pub mod codes {
     /// The pack's folder exists and is not this integration's (the person's own pack, a Studio
     /// import, another integration's): never written into (`pack`).
     pub const ACCESSORY_PACK_TAKEN: &str = "accessory-pack-taken";
+    /// A folder the integration's game files claim below a known loader's plugin folder
+    /// (`${game_root}/red4ext/plugins/<name>/`, `crate::known_loader`) exists and is not this
+    /// integration's (the player's own plugin, another integration's): never written into
+    /// (`folder`, as the plan spells it).
+    pub const PLUGIN_FOLDER_TAKEN: &str = "plugin-folder-taken";
     // Other.
     pub const MISSING_VARIABLE: &str = "missing-variable";
     /// A variable's value holds a character it may not carry (a newline into an INI, a NUL).
@@ -396,6 +401,7 @@ pub mod codes {
         ACCESSORIES_UNAVAILABLE,
         ACCESSORY_PACK_INVALID,
         ACCESSORY_PACK_TAKEN,
+        PLUGIN_FOLDER_TAKEN,
         MISSING_VARIABLE,
         INVALID_VARIABLE,
         CANCELLED,
@@ -643,6 +649,9 @@ impl LauncherError {
             }
             codes::ACCESSORY_PACK_TAKEN => {
                 "the integration's accessory pack would go into a companion folder that is someone else's"
+            }
+            codes::PLUGIN_FOLDER_TAKEN => {
+                "the integration's plugin would go into a plugin folder in the game that is someone else's"
             }
             codes::MISSING_VARIABLE => "a variable the integration needs was not given",
             codes::INVALID_VARIABLE => "a variable's value holds a forbidden character",

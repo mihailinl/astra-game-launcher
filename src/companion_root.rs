@@ -29,6 +29,12 @@ use crate::paths::{
 /// A hold's name: `.astra-launcher-<16 hex digits>.holds`.
 const HOLD_PREFIX: &str = ".astra-launcher-";
 const HOLD_EXT: &str = ".holds";
+/// The hold the LAST uninstall leaves in a folder it could not remove (a file the person changed
+/// or put there): one per folder, whichever profile wrote it, naming the integration, so a later
+/// install of it takes the folder back (and no other integration's can). An accessory pack's
+/// folder ([`crate::accessories`]) and a game plugin folder ([`crate::known_loader`]) alike.
+pub(crate) const LEFT_HOLD: &str = ".astra-launcher-left.holds";
+
 /// The most of another profile's hold read.
 const MAX_HOLD: u64 = 64 * 1024;
 

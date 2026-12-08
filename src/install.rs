@@ -21,6 +21,7 @@ use crate::error::{LauncherError, Result, codes};
 use crate::former;
 use crate::game::GameTarget;
 use crate::game_dirs::{GameDirs, below_game_root};
+use crate::known_loader;
 use crate::ledger::{
     self, Ledger, LedgerBackup, LedgerFile, LedgerGame, LedgerGameFile, LedgerSource, LedgerState,
     ProfileLock, ProtonRecord,
@@ -254,6 +255,8 @@ pub fn install_in(
 
     match place(pkg, plan, &profile, &dirs, ctx) {
         Ok(()) => {
+            // A plugin folder a last uninstall left with a hold is held by this ledger now.
+            known_loader::take_back(&dirs, plan.game_files.iter().map(|a| a.rel_path.as_str()));
             // The replaced install's accessory files this one no longer ships: only now, when
             // this install's `accessories.toml` (written last) names none of them. Best effort: a
             // stale model left behind is one no item names, which the engine never loads.
@@ -638,6 +641,10 @@ fn undo_game(
             GameAction::ReuseKnownProxy | GameAction::KeepExisting => {}
         }
     }
+
+    // A plugin folder the files claimed goes once nothing is left in it; one something stays in
+    // keeps a hold naming the integration (`crate::known_loader`).
+    known_loader::leave_plugin_folders(dirs, ledger);
 
     // An override that loads a kept proxy stays: under Proton their loader needs it as ours did.
     let (left, restore): (Vec<_>, Vec<_>) = proton_records

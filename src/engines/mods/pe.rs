@@ -38,9 +38,10 @@ pub(crate) fn printable(value: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_owned())
 }
 
-/// Reads at offsets of one open file, every byte counted against `budget`.
-pub(crate) struct Counted {
-    f: File,
+/// Reads at offsets of one open file (or of bytes in memory), every byte counted against
+/// `budget`.
+pub(crate) struct Counted<R = File> {
+    f: R,
     len: u64,
     budget: u64,
     pub(crate) used: u64,
@@ -48,8 +49,8 @@ pub(crate) struct Counted {
     pub(crate) exhausted: bool,
 }
 
-impl Counted {
-    pub(crate) fn new(f: File, len: u64, budget: u64) -> Counted {
+impl<R: Read + Seek> Counted<R> {
+    pub(crate) fn new(f: R, len: u64, budget: u64) -> Counted<R> {
         Counted {
             f,
             len,
@@ -100,7 +101,10 @@ fn file_offset(sections: &[Section], rva: u32, n: u32) -> Option<u64> {
 /// The value of the first `String` entry of each of `keys` in the file's `StringFileInfo`, in
 /// `keys`' order (`None` where it has none); `None` for a file that is no PE or has no version
 /// resource within the budget.
-pub(crate) fn version_strings(r: &mut Counted, keys: &[VersionKey]) -> Option<Vec<Option<String>>> {
+pub(crate) fn version_strings<R: Read + Seek>(
+    r: &mut Counted<R>,
+    keys: &[VersionKey],
+) -> Option<Vec<Option<String>>> {
     let data = version_resource(r)?;
     Some(
         keys.iter()
@@ -109,7 +113,21 @@ pub(crate) fn version_strings(r: &mut Counted, keys: &[VersionKey]) -> Option<Ve
     )
 }
 
-fn version_resource(r: &mut Counted) -> Option<Vec<u8>> {
+/// The value of the first `String` named `key` (any `StringFileInfo` key: `FileDescription`,
+/// `ProductName`, …) in the version resource of the PE image `bytes`, read the same bounded way
+/// ([`super::limits::VERSION_BYTES`]); `None` for no PE, no such resource or no such string.
+/// For a file the launcher judges by its own name for itself ([`crate::known_loader`]), never a
+/// key a descriptor may ask ([`VersionKey`]).
+pub(crate) fn version_value_of_bytes(bytes: &[u8], key: &str) -> Option<String> {
+    let mut r = Counted::new(
+        std::io::Cursor::new(bytes),
+        bytes.len() as u64,
+        super::limits::VERSION_BYTES,
+    );
+    string_value(&version_resource(&mut r)?, key)
+}
+
+fn version_resource<R: Read + Seek>(r: &mut Counted<R>) -> Option<Vec<u8>> {
     let mz = r.read(0, 64)?;
     if &mz[..2] != b"MZ" {
         return None;

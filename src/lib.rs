@@ -37,6 +37,7 @@ mod game;
 mod game_dirs;
 mod ini;
 mod install;
+mod known_loader;
 mod launch;
 mod ledger;
 mod manifest;

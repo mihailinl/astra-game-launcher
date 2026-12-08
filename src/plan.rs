@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::accessories::AccessoriesPlan;
 use crate::detect::{anti_cheat_in_paths, anti_cheat_scan, engine_of_exe_with, is_walked_program};
-use crate::digest::sha256_hex;
 use crate::doorstop;
 use crate::engines::{Descriptor, EngineCode, EngineSet, Moderation, Origin};
 use crate::error::{LauncherError, Result, codes};
@@ -19,10 +18,11 @@ use crate::former::{self, FormerKind};
 use crate::game::{GameTarget, Platform};
 use crate::game::{several_apps, steam_appids_of_dir};
 use crate::game_dirs::{GameDirs, below_game_root};
+use crate::known_loader;
 use crate::ledger::{self, Ledger, LoaderBaseline, ProxyFolder};
 use crate::manifest::{IntegrationInfo, LoaderDecl, Manifest};
 use crate::pack_inbox::PackInboxPlan;
-use crate::package::{GiPackage, PackFile};
+use crate::package::GiPackage;
 use crate::paths::{FileState, absolute, file_state, find_any_case, resolve_lenient};
 use crate::steam_appinfo::{launch_executable, launch_programs, steam_roots, valve_anti_cheat};
 
@@ -47,7 +47,8 @@ pub enum GameAction {
     /// passes ([`crate::doorstop`]): the game runs through it. It is never written, backed up or
     /// removed, and its digest is not pinned, since the manager that owns it may update it. Play
     /// also records a proxy we added as this once a mod manager has copied one over ours that
-    /// still does the job.
+    /// still does the job. Since 0.9.0 also the player's own RED4ext (its `winmm.dll` and
+    /// `RED4ext.dll`): every known loader is [`crate::known_loader`]'s.
     ShareLoader,
 }
 
@@ -268,9 +269,9 @@ pub(crate) fn is_loader_proxy(rel: &str) -> bool {
 /// The DLL names a mod loader hijack-loads by: Windows (and Wine, with a `native` override) looks
 /// for each in the game program's own folder before the system's, so a file by one of them there
 /// runs in every start of the game, through Astra or not. Planning never replaces such a file it
-/// did not place, for any game and any integration: it is shared where a Doorstop of ours can run
-/// through it ([`GameAction::ShareLoader`], [`doorstop::stands_in`]), and `foreign-loader`
-/// otherwise. A manifest's `[integration.loader] proxies` add to it for that install only.
+/// did not place, for any game and any integration: it is shared where it is a known loader that
+/// does what ours does ([`GameAction::ShareLoader`], [`crate::known_loader`]: a Doorstop ours can
+/// run through, the player's RED4ext), and `foreign-loader` otherwise. A manifest's `[integration.loader] proxies` add to it for that install only.
 /// Matched by the last path component, in any letter case.
 ///
 /// The one list; each name's source:
@@ -718,23 +719,6 @@ fn state_before(
         _ => false,
     };
     Ok((actual, put_back))
-}
-
-/// The digest of the foreign loader proxy at `path` when our launch can run through it instead
-/// of ours (`f`), taken from the very bytes judged; `None` when it cannot.
-fn shared_loader(
-    pkg: &GiPackage,
-    f: &PackFile,
-    path: &Path,
-    exe_path: &Path,
-) -> Result<Option<String>> {
-    let Some(theirs) = doorstop::read_proxy(path) else {
-        return Ok(None);
-    };
-    let ours = pkg.read(&mut pkg.archive()?, f)?;
-    let machine = doorstop::pe_machine_of_file(exe_path);
-    let args = &pkg.manifest().launch.args;
-    Ok(doorstop::stands_in(&ours, &theirs, machine, args).then(|| sha256_hex(&theirs)))
 }
 
 /// The folder of a game file (its spelling, [`GameDirs::spelling`]) as a spelling's components,
@@ -1395,6 +1379,7 @@ pub(crate) fn plan_install_with(
     };
 
     let exe_path = exe_dir.join(game.exe_file_name()?);
+    let exe_machine = doorstop::pe_machine_of_file(&exe_path);
     let policy = LoaderPolicy::of(m);
     let community = how.provenance == Provenance::Community;
     // A foreign loader a ledger of Astra's own holds in its backup, kept as `replace` (10a).
@@ -1459,23 +1444,29 @@ pub(crate) fn plan_install_with(
                 loader_in_backup = true;
                 (GameAction::Replace, Some(sha256))
             }
-            FileState::File { .. } if policy.hijack(&name) => {
+            FileState::File { sha256 } => {
+                // A loader the player has that does what ours was shipped to do (another mod
+                // manager's Doorstop, their RED4ext: `crate::known_loader`) runs the game
+                // instead: never written, backed up or removed.
+                let hijack = policy.hijack(&name);
                 let shared = match &path {
-                    Some(path) => shared_loader(pkg, f, path, &exe_path)?,
+                    Some(path) => {
+                        known_loader::share(pkg, f, &rel, path, &dirs, exe_machine, hijack)?
+                    }
                     None => None,
                 };
                 match shared {
                     Some(theirs) => (GameAction::ShareLoader, Some(theirs)),
-                    None => {
+                    None if hijack => {
                         return Err(LauncherError::new(codes::FOREIGN_LOADER).with("file", rel));
                     }
+                    // A player's file: a community integration never replaces one (plan B §3).
+                    None if community => {
+                        return Err(LauncherError::new(codes::FOREIGN_FILE).with("file", rel));
+                    }
+                    None => (GameAction::Replace, Some(sha256)),
                 }
             }
-            // A player's file: a community integration never replaces one (plan B §3).
-            FileState::File { .. } if community => {
-                return Err(LauncherError::new(codes::FOREIGN_FILE).with("file", rel));
-            }
-            FileState::File { sha256 } => (GameAction::Replace, Some(sha256)),
         };
         game_files.push(GameFileAction {
             rel_path: rel,
@@ -1484,6 +1475,15 @@ pub(crate) fn plan_install_with(
             existing_sha256,
         });
     }
+
+    // A folder the files claim below a known loader's plugin folder is this integration's, or
+    // none yet (`plugin-folder-taken`). The ledger just undone (`after`) placed its files there.
+    known_loader::check_plugin_folders(
+        &dirs,
+        game_files.iter().map(|g| g.rel_path.as_str()),
+        here.or(after),
+        &m.integration.id,
+    )?;
 
     // A Doorstop we add reads the `doorstop_config.ini` beside it whenever the game starts
     // without our options. Only Windows and Proton load a proxy at all.

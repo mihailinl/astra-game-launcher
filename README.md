@@ -966,6 +966,45 @@ to = "${game_root}/mods/modAstra/content/blob0.bundle"
 - Every launcher before 0.9.0 refuses the placeholder (`unknown-placeholder`): launcher 0.8.0 is
   Astra 0.2.9's, so a release that uses it needs `min_astra` 0.2.10, and `gi-probe compat` says so.
 
+## A RED4ext the player already has is shared (0.9.0)
+
+Like another mod manager's Doorstop, a loader the player installed themselves is shared rather
+than refused or replaced: one table of known loaders (`src/known_loader.rs`) — Doorstop as
+before, and RED4ext (Cyberpunk 2077's plugin loader: `winmm.dll` beside the program loads
+`<install>/red4ext/RED4ext.dll`, which loads `<install>/red4ext/plugins/`).
+
+```toml
+[[game_files]]
+from = "winmm.dll"
+to = "${game}/winmm.dll"
+[[game_files]]
+from = "red4ext/RED4ext.dll"
+to = "${game_root}/red4ext/RED4ext.dll"
+[[game_files]]
+from = "AstraRED4/AstraRED4.dll"
+to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
+```
+
+- Shared when BOTH: the `winmm.dll` beside the program is RED4ext's loader for the program's
+  machine — a PE image whose version resource's `FileDescription` names RED4ext ("The loader for
+  RED4ext.", as RED4ext's own build writes it) — and `${game_root}/red4ext/RED4ext.dll` is a file
+  (no link on the way). The package's own `winmm.dll` must be RED4ext's loader too. Then its
+  `winmm.dll` and `RED4ext.dll` are `share-loader` (never written, backed up or removed; their
+  digests not pinned) and only the plugin is placed. Which RED4ext version is not the launcher's
+  question: RED4ext refuses a plugin built for another one itself.
+- Without a RED4ext, the package's loader files are placed as ours and removed at uninstall, as any
+  game file. A `winmm.dll` that is not RED4ext's, or RED4ext's loader with no `RED4ext.dll`, is
+  `foreign-loader{file}` as before.
+- Play checks the player's RED4ext is still whole: its loader gone or no longer RED4ext's, or
+  `RED4ext.dll` gone, is `shared-loader-changed{file=winmm.dll}`. A RED4ext the player installs
+  over ours (both files) is theirs from that Play on, and uninstall leaves it.
+- **The plugin's folder is claimed.** A folder the package's files go in directly below a known
+  loader's plugin folder (`${game_root}/red4ext/plugins/<name>/`) that exists and is not this
+  integration's (no file of its installed ledger below it) is `plugin-folder-taken{folder}` (the
+  folder as the plan spells it). The last uninstall removes the folder once nothing is left in it;
+  one something stays in (a file the plugin wrote) keeps `.astra-launcher-left.holds` naming the
+  integration, so a later install of it takes the folder back and no other integration's can.
+
 ## Safety rules the code enforces
 
 - **Verified input.** A zip is used only when its SHA-256 matches the one the caller expects.
