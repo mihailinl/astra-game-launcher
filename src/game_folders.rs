@@ -1,0 +1,232 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Folders below the game that one integration claims whole (0.9.0):
+//!
+//! - a folder directly below a known loader's plugin folder that its game files go in
+//!   (`${game_root}/red4ext/plugins/<name>/`, [`crate::known_loader`]);
+//! - a community integration's own folder, `${game}/<id>/` or `${game_root}/<id>/` (plan B §3's
+//!   folder rule, `crate::plan::community_limits`). Its id may well be a folder the game already
+//!   has (Cyberpunk 2077's `r6`, `archive`, `bin`; Palworld's `Pal`), so an existing folder is
+//!   never taken for its own.
+//!
+//! A claimed folder that exists and is not this integration's — no file of its installed ledger
+//! below it, no hold of it inside — is `game-folder-taken{folder}`, compared in any letter case
+//! (Windows and Wine see `ArchiveXL` and `archivexl` as one folder). The install claims it by
+//! creating it; the last uninstall removes it once empty, or leaves a hold naming the
+//! integration so that a later install of it takes it back: [`crate::companion_root`]'s one set of
+//! rules for a claimed folder, the accessory packs' too. Never through a link.
+
+use std::path::{Path, PathBuf};
+
+use crate::companion_root::{LeftHold, claim_folder, held_by, leave_folder, take_back};
+use crate::error::{LauncherError, Result, codes};
+use crate::game_dirs::{DESTINATION, GameDirs};
+use crate::known_loader::{KnownLoader, spelled};
+use crate::ledger::Ledger;
+use crate::paths::make_folders;
+
+fn taken(folder: &[String]) -> LauncherError {
+    LauncherError::new(codes::GAME_FOLDER_TAKEN).with("folder", folder.join("/"))
+}
+
+fn same(a: &[String], b: &[&str]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.eq_ignore_ascii_case(y))
+}
+
+/// The folders `rels` (spellings, [`GameDirs::spelling`]) place files in that are claimed whole,
+/// as spellings' components, once each in any letter case: each a known loader's plugin folder's
+/// child, and for a community integration (`community_id`) its `<id>` folder below either game
+/// folder.
+pub(crate) fn claimed<'a>(
+    dirs: &GameDirs,
+    rels: impl Iterator<Item = &'a str>,
+    community_id: Option<&str>,
+) -> Vec<Vec<String>> {
+    let roots: Vec<Vec<String>> = KnownLoader::ALL
+        .iter()
+        .filter_map(|l| l.plugins())
+        .map(|p| {
+            // The spelling of a file two below it: what precedes those two is the folder's own.
+            let mut probe: Vec<&str> = p.to_vec();
+            probe.extend(["x", "y"]);
+            let s = spelled(dirs, &probe);
+            let mut comps: Vec<String> = s.split('/').map(str::to_owned).collect();
+            comps.truncate(comps.len() - 2);
+            comps
+        })
+        .collect();
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for rel in rels {
+        let comps: Vec<&str> = rel.split('/').collect();
+        let mut found: Vec<&[&str]> = Vec::new();
+        for root in &roots {
+            if comps.len() > root.len() + 1
+                && root
+                    .iter()
+                    .zip(&comps)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            {
+                found.push(&comps[..=root.len()]);
+            }
+        }
+        if let Some(id) = community_id {
+            let at = usize::from(comps.first() == Some(&DESTINATION));
+            if comps.len() > at + 1 && comps[at].eq_ignore_ascii_case(id) {
+                found.push(&comps[..=at]);
+            }
+        }
+        for f in found {
+            if !out.iter().any(|o| same(o, f)) {
+                out.push(f.iter().map(|c| (*c).to_owned()).collect());
+            }
+        }
+    }
+    out
+}
+
+/// The community id whose folders a ledger or plan of `provenance` claims.
+pub(crate) fn community_id(provenance: crate::Provenance, id: &str) -> Option<&str> {
+    (provenance == crate::Provenance::Community).then_some(id)
+}
+
+/// The folder `folder` (a spelling's components) as it is on disk, in any letter case: `None`
+/// when it or a folder on the way is absent; `path-escapes` for a link on the way or in its
+/// place.
+fn on_disk(dirs: &GameDirs, folder: &[String]) -> Result<Option<PathBuf>> {
+    let Some(target) = dirs.existing_target(folder)? else {
+        return Ok(None);
+    };
+    let (Some(parent), Some(name)) = (target.parent(), folder.last()) else {
+        return Ok(None);
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Ok(None);
+    };
+    for e in entries.flatten() {
+        if !e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let p = e.path();
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(LauncherError::new(codes::PATH_ESCAPES)
+                .with("path", p.display().to_string())
+                .with("reason", "link"));
+        }
+        return Ok(Some(p));
+    }
+    Ok(None)
+}
+
+/// Whether `ledger` places a game file below `folder`.
+fn places_below(ledger: &Ledger, folder: &[String]) -> bool {
+    ledger.game_files.iter().any(|g| {
+        let comps: Vec<&str> = g.rel.split('/').collect();
+        comps.len() > folder.len()
+            && folder
+                .iter()
+                .zip(&comps)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    })
+}
+
+/// Planning: each of `folders` is absent, or this integration's — `here` (the installed ledger,
+/// when its files are in these folders) places a file below it, or a hold in it names
+/// `integration`. `game-folder-taken{folder}` otherwise.
+pub(crate) fn check(
+    dirs: &GameDirs,
+    folders: &[Vec<String>],
+    here: Option<&Ledger>,
+    integration: &str,
+) -> Result<()> {
+    for folder in folders {
+        let Some(dir) = on_disk(dirs, folder)? else {
+            continue;
+        };
+        let held =
+            std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) && held_by(&dir, integration);
+        if !held && !here.is_some_and(|l| places_below(l, folder)) {
+            return Err(taken(folder));
+        }
+    }
+    Ok(())
+}
+
+/// Install, before the game files are placed: each of `folders` is claimed — created now, or this
+/// integration's already (a hold of it inside: the replaced install's undoing left it so).
+/// `game-folder-taken{folder}` for one someone made meanwhile.
+pub(crate) fn claim(dirs: &GameDirs, folders: &[Vec<String>], integration: &str) -> Result<()> {
+    for folder in folders {
+        let (base, rel) = dirs.locate(folder);
+        let Some((name, parents)) = rel.split_last() else {
+            continue;
+        };
+        let parent = make_folders(base, parents)?;
+        // There already, in any letter case: ours only by a hold of ours.
+        let ours = match on_disk(dirs, folder)? {
+            Some(dir) => held_by(&dir, integration),
+            None => claim_folder(&parent, name, integration, false)?,
+        };
+        if !ours {
+            return Err(taken(folder));
+        }
+    }
+    Ok(())
+}
+
+/// Install, once the game files are in place: a hold a last uninstall left in each of `folders`
+/// has done its job — the ledger holds the folder now. Best effort.
+pub(crate) fn take_back_all(dirs: &GameDirs, folders: &[Vec<String>]) {
+    for folder in folders {
+        if let Ok(Some(dir)) = on_disk(dirs, folder) {
+            let _ = take_back(&dir);
+        }
+    }
+}
+
+/// Uninstall, once the game files are undone: each folder `ledger` claimed goes when nothing but
+/// empty folders is left in it; otherwise it stays with a hold naming the integration. Reached
+/// only through real folders: a link on the way or in its place is left exactly as it is, and
+/// nothing behind it is touched. Best effort: the files are undone already.
+pub(crate) fn leave(dirs: &GameDirs, ledger: &Ledger) {
+    let folders = claimed(
+        dirs,
+        ledger.game_files.iter().map(|g| g.rel.as_str()),
+        community_id(ledger.provenance, &ledger.integration.id),
+    );
+    for folder in folders {
+        let Ok(Some(dir)) = on_disk(dirs, &folder) else {
+            continue;
+        };
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        remove_empty(&dir);
+        let hold = LeftHold {
+            schema: 1,
+            integration: ledger.integration.id.clone(),
+            profile: None,
+            left: true,
+        };
+        // Into the folder found on disk, by its own spelling.
+        if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) {
+            let name = name.to_string_lossy().into_owned();
+            let _ = leave_folder(parent, &[name], &dir, &hold);
+        }
+    }
+}
+
+/// Removes every empty folder below `dir` (deepest first), never following a link.
+fn remove_empty(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            remove_empty(&p);
+            let _ = std::fs::remove_dir(&p);
+        }
+    }
+}

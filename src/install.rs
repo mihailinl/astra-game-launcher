@@ -21,7 +21,8 @@ use crate::error::{LauncherError, Result, codes};
 use crate::former;
 use crate::game::GameTarget;
 use crate::game_dirs::{GameDirs, below_game_root};
-use crate::known_loader;
+use crate::game_folders;
+use crate::known_loader::{self, KEPT_SERVES_OTHER_PLUGINS, KnownLoader};
 use crate::ledger::{
     self, Ledger, LedgerBackup, LedgerFile, LedgerGame, LedgerGameFile, LedgerSource, LedgerState,
     ProfileLock, ProtonRecord,
@@ -74,7 +75,9 @@ pub struct UninstallReport {
     /// first added it, is not ours, and can carry a loader — a folder, a link, a program or a
     /// library; never a config, a log or a screenshot (someone else's loader may run through it;
     /// a game update that added a library there reads the same). Its Proton override stays too
-    /// (`proton_overrides_kept`). Absent when empty, and before 0.5.0.
+    /// (`proton_overrides_kept`). `serves-other-plugins` (0.9.0, [`KEPT_SERVES_OTHER_PLUGINS`])
+    /// for both files of a RED4ext we placed that the player's own plugins load through now.
+    /// Absent when empty, and before 0.5.0.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub kept_reasons: BTreeMap<String, String>,
     /// `restore-partial` ([`codes::RESTORE_PARTIAL`]) when a game file is not as it was before
@@ -255,8 +258,8 @@ pub fn install_in(
 
     match place(pkg, plan, &profile, &dirs, ctx) {
         Ok(()) => {
-            // A plugin folder a last uninstall left with a hold is held by this ledger now.
-            known_loader::take_back(&dirs, plan.game_files.iter().map(|a| a.rel_path.as_str()));
+            // A claimed folder a last uninstall left with a hold is held by this ledger now.
+            game_folders::take_back_all(&dirs, &claimed_folders(&dirs, plan));
             // The replaced install's accessory files this one no longer ships: only now, when
             // this install's `accessories.toml` (written last) names none of them. Best effort: a
             // stale model left behind is one no item names, which the engine never loads.
@@ -326,6 +329,7 @@ fn new_ledger(
                     rel: backup_rel(&a.rel_path),
                     sha256: a.existing_sha256.clone().unwrap_or_default(),
                 }),
+                loader: a.loader,
             })
             .collect(),
         proton: Vec::new(),
@@ -367,6 +371,9 @@ fn place(
     if let Some(packs) = &plan.accessories {
         accessories::place(pkg, packs, profile, &mut ar, ctx)?;
     }
+
+    // The folders the game files claim whole, claimed before the first file lands in one.
+    game_folders::claim(dirs, &claimed_folders(dirs, plan), &plan.integration.id)?;
 
     let total = pkg.game_files.len() as u64;
     for (i, (f, a)) in pkg.game_files.iter().zip(&plan.game_files).enumerate() {
@@ -536,6 +543,13 @@ fn undo_game(
     };
     // The DLLs (file stems) of proxies kept for another loader.
     let mut kept_dlls: Vec<String> = Vec::new();
+    // A RED4ext we placed that the player's own plugins load through now stays, both files —
+    // unless the update replacing this install places it again right away.
+    let keep_red4ext = known_loader::keep_red4ext(dirs, ledger)
+        && !ledger
+            .game_files
+            .iter()
+            .any(|g| g.loader.is_some() && readded(&g.rel));
     // A game file we had replaced is gone: the player's is not back (no backup goes back over
     // anything but our file), and `kept` cannot name what is not there.
     let mut replaced_gone = false;
@@ -562,6 +576,19 @@ fn undo_game(
         };
         match g.action {
             GameAction::Add => match current {
+                FileState::File { sha256 }
+                    if sha256 == g.sha256
+                        && keep_red4ext
+                        && g.loader == Some(KnownLoader::Red4ext) =>
+                {
+                    report.kept.push(g.rel.clone());
+                    report
+                        .kept_reasons
+                        .insert(g.rel.clone(), KEPT_SERVES_OTHER_PLUGINS.to_owned());
+                    if let Some(stem) = Path::new(&g.rel).file_stem() {
+                        kept_dlls.push(stem.to_string_lossy().into_owned());
+                    }
+                }
                 FileState::File { sha256 }
                     if sha256 == g.sha256
                         && !readded(&g.rel)
@@ -642,9 +669,9 @@ fn undo_game(
         }
     }
 
-    // A plugin folder the files claimed goes once nothing is left in it; one something stays in
-    // keeps a hold naming the integration (`crate::known_loader`).
-    known_loader::leave_plugin_folders(dirs, ledger);
+    // A folder the files claimed goes once nothing is left in it; one something stays in keeps a
+    // hold naming the integration (`crate::game_folders`).
+    game_folders::leave(dirs, ledger);
 
     // An override that loads a kept proxy stays: under Proton their loader needs it as ours did.
     let (left, restore): (Vec<_>, Vec<_>) = proton_records
@@ -992,4 +1019,13 @@ pub fn installed(profile_dir: &Path) -> Result<Option<Ledger>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(LauncherError::io_at(&e, profile_dir)),
     }
+}
+
+/// The folders `plan`'s game files claim whole ([`crate::game_folders`]).
+fn claimed_folders(dirs: &GameDirs, plan: &InstallPlan) -> Vec<Vec<String>> {
+    game_folders::claimed(
+        dirs,
+        plan.game_files.iter().map(|a| a.rel_path.as_str()),
+        game_folders::community_id(plan.provenance, &plan.integration.id),
+    )
 }

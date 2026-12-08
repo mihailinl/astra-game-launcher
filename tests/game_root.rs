@@ -370,3 +370,67 @@ fn launchers_before_it_refuse_the_manifest_and_the_ledger() {
         (launcher_031::codes::SCHEMA_TOO_NEW, Some("7"))
     );
 }
+
+/// Review F2: a community integration's own folder (`${game}/<id>/`, `${game_root}/<id>/`) must
+/// be absent or already its own — its id may be a folder the game has (Cyberpunk's `r6`,
+/// Palworld's `Pal`), which it never takes over. The install claims the folder; the last
+/// uninstall removes it, or leaves a hold so that only this integration takes it back.
+#[test]
+fn a_community_folder_is_claimed_never_taken_over() {
+    let community = |w: &World, id: &str, to: &str| {
+        let pkg = open(&package(id, "1.0.0", &[("m.txt", to, MOD)])).unwrap();
+        let plan = plan_install_in(
+            &pkg,
+            &w.target(),
+            &w.profile(),
+            &astra_game_launcher::EngineSet::empty(),
+            Provenance::Community,
+            None,
+        )?;
+        install(
+            &pkg,
+            &plan,
+            &w.target(),
+            ACCEPT,
+            &astra_game_launcher::Ctx::silent(),
+        )?;
+        Ok::<_, astra_game_launcher::LauncherError>(plan)
+    };
+    // The game's own folders, by the ids a community integration chose.
+    let w = World::new();
+    write(&w.root().join("r6/scripts/game.reds"), b"the game's");
+    write(&w.root().join("bin/x64/Pal/x.pak"), b"the game's");
+    for (id, to, folder) in [
+        ("r6", "${game_root}/r6/m.txt", "${game_root}/r6"),
+        ("R6", "${game_root}/R6/m.txt", "${game_root}/R6"),
+        ("pal", "${game}/pal/m.txt", "pal"),
+    ] {
+        let e = community(&w, id, to).unwrap_err();
+        assert_eq!(
+            (e.code, e.param("folder")),
+            (codes::GAME_FOLDER_TAKEN, Some(folder)),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        fs::read(w.root().join("r6/scripts/game.reds")).unwrap(),
+        b"the game's"
+    );
+
+    // Its own: created, and after an uninstall that could not remove it, still its own.
+    let w = World::new();
+    community(&w, "someone.mod", "${game_root}/someone.mod/m.txt").unwrap();
+    write(
+        &w.root().join("someone.mod/log.txt"),
+        b"written while playing",
+    );
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert!(w.root().join("someone.mod/log.txt").is_file());
+    // Reinstalling it takes the folder back.
+    community(&w, "someone.mod", "${game_root}/someone.mod/m.txt").unwrap();
+    uninstall(&w.profile(), &w.target()).unwrap();
+    fs::remove_file(w.root().join("someone.mod/log.txt")).unwrap();
+    community(&w, "someone.mod", "${game_root}/someone.mod/m.txt").unwrap();
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert!(!w.root().join("someone.mod").exists(), "empty: removed");
+}

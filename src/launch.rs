@@ -923,8 +923,6 @@ pub fn prepare_launch_with(
     // Files we added that someone else has since rewritten, and what they are now:
     // (index into `game_files`, the action that now describes them, the digest there now).
     let mut relinked: Vec<(usize, GameAction, String)> = Vec::new();
-    let red4ext =
-        known_loader::ships_red4ext(&dirs, ledger.game_files.iter().map(|g| g.rel.as_str()));
     for (i, g) in ledger.game_files.iter().enumerate() {
         if g.action == GameAction::KeepExisting {
             continue;
@@ -963,7 +961,7 @@ pub fn prepare_launch_with(
         // So is a RED4ext the player updated over the one we placed (`crate::known_loader`).
         let relinked_proxy =
             g.action == GameAction::Add && is_loader_proxy(&g.rel) && through_doorstop;
-        let known = known_loader::relinkable(&dirs, &g.rel, red4ext);
+        let known = g.loader.is_some();
         let relinked_known = g.action == GameAction::Add && known;
         let theirs = g.action == GameAction::ShareLoader
             || (g.action == GameAction::ReuseKnownProxy && (is_loader_proxy(&g.rel) || known))
@@ -974,17 +972,13 @@ pub fn prepare_launch_with(
             return Err(needs_reinstall(&g.rel));
         }
         // With mods, Play passes its own options, for the proxy's own generation.
-        let serves = known_loader::still_serves(
-            &dirs,
-            &g.rel,
-            path.as_deref(),
-            exe_machine,
-            red4ext,
-            &|bytes| match with_mods {
-                Some(w) => w.served_by(bytes, exe_machine),
-                None => doorstop::serves(bytes, exe_machine, &m.launch.args),
-            },
-        );
+        let serves =
+            known_loader::still_serves(&dirs, g.loader, path.as_deref(), exe_machine, &|bytes| {
+                match with_mods {
+                    Some(w) => w.served_by(bytes, exe_machine),
+                    None => doorstop::serves(bytes, exe_machine, &m.launch.args),
+                }
+            });
         // Ours, changed, and no loader of the player's in its place: Install again.
         if !serves && relinked_known {
             return Err(needs_reinstall(&g.rel));

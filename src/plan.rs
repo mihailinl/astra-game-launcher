@@ -18,7 +18,8 @@ use crate::former::{self, FormerKind};
 use crate::game::{GameTarget, Platform};
 use crate::game::{several_apps, steam_appids_of_dir};
 use crate::game_dirs::{GameDirs, below_game_root};
-use crate::known_loader;
+use crate::game_folders;
+use crate::known_loader::{self, KnownLoader};
 use crate::ledger::{self, Ledger, LoaderBaseline, ProxyFolder};
 use crate::manifest::{IntegrationInfo, LoaderDecl, Manifest};
 use crate::pack_inbox::PackInboxPlan;
@@ -75,6 +76,12 @@ pub struct GameFileAction {
     /// The digest of the file already there (`replace`, `keep-existing`, `share-loader`; `add`
     /// over a file an older Astra left there, which is neither backed up nor ever put back).
     pub existing_sha256: Option<String>,
+    /// The known loader this file is part of, as planning judged it (0.9.0): RED4ext's two files
+    /// in a package that ships RED4ext ([`crate::known_loader`]). Play and uninstall read this,
+    /// never the file's name again. Absent (and absent from the JSON) otherwise — Doorstop is
+    /// never recorded — so such a plan serialises as launcher 0.8.0's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<KnownLoader>,
 }
 
 /// A file (or the `astra-reshade/` folder) an older Astra left beside the game's program that no
@@ -1380,6 +1387,8 @@ pub(crate) fn plan_install_with(
 
     let exe_path = exe_dir.join(game.exe_file_name()?);
     let exe_machine = doorstop::pe_machine_of_file(&exe_path);
+    // Whether the package ships RED4ext: only then are its two files RED4ext's.
+    let red4ext = known_loader::ships_red4ext(pkg, &dirs)?;
     let policy = LoaderPolicy::of(m);
     let community = how.provenance == Provenance::Community;
     // A foreign loader a ledger of Astra's own holds in its backup, kept as `replace` (10a).
@@ -1403,6 +1412,7 @@ pub(crate) fn plan_install_with(
         let real = dirs.real_case(&GameDirs::checked(spelled)?)?;
         let rel = real.join("/");
         let path = dirs.existing_target(&real)?;
+        let loader = known_loader::loader_of(&dirs, &rel, red4ext);
         let (state, in_backup) = match &path {
             Some(path) => state_before(path, &rel, here, after)?,
             None => (FileState::Absent, false),
@@ -1451,7 +1461,7 @@ pub(crate) fn plan_install_with(
                 let hijack = policy.hijack(&name);
                 let shared = match &path {
                     Some(path) => {
-                        known_loader::share(pkg, f, &rel, path, &dirs, exe_machine, hijack)?
+                        known_loader::share(pkg, f, loader, path, &dirs, exe_machine, hijack)?
                     }
                     None => None,
                 };
@@ -1473,17 +1483,19 @@ pub(crate) fn plan_install_with(
             action,
             sha256: f.sha256.clone(),
             existing_sha256,
+            loader,
         });
     }
 
-    // A folder the files claim below a known loader's plugin folder is this integration's, or
-    // none yet (`plugin-folder-taken`). The ledger just undone (`after`) placed its files there.
-    known_loader::check_plugin_folders(
+    // A folder the files claim whole (below a known loader's plugin folder; a community
+    // integration's own `<id>` folder) is this integration's, or none yet (`game-folder-taken`).
+    // The ledger just undone (`after`) placed its files there.
+    let folders = game_folders::claimed(
         &dirs,
         game_files.iter().map(|g| g.rel_path.as_str()),
-        here.or(after),
-        &m.integration.id,
-    )?;
+        game_folders::community_id(how.provenance, &m.integration.id),
+    );
+    game_folders::check(&dirs, &folders, here.or(after), &m.integration.id)?;
 
     // A Doorstop we add reads the `doorstop_config.ini` beside it whenever the game starts
     // without our options. Only Windows and Proton load a proxy at all.

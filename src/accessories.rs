@@ -63,8 +63,9 @@ use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::companion_root::{
-    LEFT_HOLD, PlannedRoot, check_root, existing_dir, folder_id_ok, holds_in, open_recorded_root,
-    plan_root, profile_alive, remove_hold, same_root, write_hold, write_hold_named,
+    PlannedRoot, check_root, claim_folder, existing_dir, folder_id_ok, held_by, holds_in,
+    leave_folder, open_recorded_root, plan_root, profile_alive, remove_hold, same_root, take_back,
+    write_hold,
 };
 use crate::ctx::Ctx;
 use crate::error::{LauncherError, Result, codes};
@@ -399,13 +400,6 @@ fn target_rel(pack: &str, rel: &str) -> Vec<String> {
     out
 }
 
-/// Whether the pack folder `dir` is this integration's: one of its holds names `integration`.
-fn owned_by(dir: &Path, integration: &str) -> bool {
-    holds_in::<Hold>(dir, "")
-        .iter()
-        .any(|(_, h)| h.integration == integration)
-}
-
 fn taken(pack: &str) -> LauncherError {
     LauncherError::new(codes::ACCESSORY_PACK_TAKEN).with("pack", pack)
 }
@@ -447,7 +441,7 @@ pub(crate) fn plan(
             let Some(dir) = pack_dir(canon, &p.pack)? else {
                 continue;
             };
-            if !owned_by(&dir, id) {
+            if !held_by(&dir, id) {
                 return Err(taken(&p.pack));
             }
             for f in &p.files {
@@ -547,14 +541,11 @@ fn claim(root: &Path, pack: &str, integration: &str) -> Result<()> {
         // Made by us or by someone at the same moment: a real folder either way, or refused.
         accessories_dir(root)?;
     }
-    let dir = base.join(pack);
-    match fs::create_dir(&dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match pack_dir(root, pack)? {
-            Some(d) if owned_by(&d, integration) => Ok(()),
-            _ => Err(taken(pack)),
-        },
-        Err(e) => Err(io(e, &dir)),
+    // The shared rule for a folder one integration claims whole (`companion_root`).
+    if claim_folder(&base, pack, integration, false)? {
+        Ok(())
+    } else {
+        Err(taken(pack))
     }
 }
 
@@ -591,10 +582,7 @@ pub(crate) fn place(
         };
         write_hold(&root, &[DIR.to_owned(), pp.pack.clone()], profile, &hold)?;
         // A folder a last uninstall left (`Hold::left`) is held again: that hold has done its job.
-        let left = root.join(DIR).join(&pp.pack).join(LEFT_HOLD);
-        if fs::symlink_metadata(&left).is_ok_and(|m| m.is_file()) {
-            fs::remove_file(&left).map_err(|e| LauncherError::io_at(&e, &left))?;
-        }
+        take_back(&root.join(DIR).join(&pp.pack))?;
         for (f, af) in p.files.iter().zip(&pp.files) {
             ctx.check()?;
             if AccessoryPack::rel(f) != af.rel || f.sha256 != af.sha256 {
@@ -687,23 +675,16 @@ pub(crate) fn undo(
                 fs::remove_file(&p).map_err(|e| LauncherError::io_at(&e, &p))?;
             }
         }
-        if fs::remove_dir(&dir).is_ok() {
+        // Something stays (a file the person changed or put there): the folder stays the
+        // integration's, or no later install of it could ever take it back.
+        let left = Hold {
+            schema: 1,
+            integration: ledger.integration.id.clone(),
+            profile: profile.to_path_buf(),
+            left: true,
+        };
+        if leave_folder(&root, &[DIR.to_owned(), pack.pack.clone()], &dir, &left)? {
             report.packs_removed.push(pack.pack.clone());
-        } else if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            // Something stays (a file the person changed or put there): the folder stays the
-            // integration's, or no later install of it could ever take it back.
-            let left = Hold {
-                schema: 1,
-                integration: ledger.integration.id.clone(),
-                profile: profile.to_path_buf(),
-                left: true,
-            };
-            write_hold_named(
-                &root,
-                &[DIR.to_owned(), pack.pack.clone()],
-                LEFT_HOLD,
-                &left,
-            )?;
         }
     }
     Ok(Some(report))

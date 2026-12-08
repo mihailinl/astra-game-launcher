@@ -20,30 +20,39 @@
 //!   Which RED4ext version: not the launcher's question — RED4ext refuses a plugin built for
 //!   another one itself.
 //!
-//! A known loader may name a **plugin folder** ([`KnownLoader::plugins`]): a package's files in
-//! a folder directly below it (`${game_root}/red4ext/plugins/<name>/`) claim that folder whole.
-//! A folder there that exists and is not this integration's — no file of the installed ledger
-//! below it, and no [`LEFT_HOLD`] of this integration in it — is `plugin-folder-taken{folder}`;
-//! the last uninstall removes what is left of it once empty, or leaves that hold in it so that
-//! the integration takes it back later (as `crate::accessories` keeps a pack folder).
+//! **Recorded at plan time** (`GameFileAction::loader`, `LedgerGameFile::loader`): a file of a
+//! package that ships RED4ext — its loader AND RED4ext itself — is recorded as RED4ext's, and Play
+//! and uninstall read that record, never the file's name again (a Doorstop may go by `winmm.dll`
+//! too). Doorstop is not recorded: launchers before 0.9.0 recorded nothing, and Play and uninstall
+//! judge a Doorstop by its bytes as they always did, so such a plan and ledger stay byte for byte
+//! 0.8.0's.
+//!
+//! **Uninstall keeps a RED4ext of ours that serves other plugins**: once
+//! `${game_root}/red4ext/plugins/` holds anything that is not one of the install's own plugin
+//! folders (the player's ArchiveXL, TweakXL…), RED4ext is theirs to keep: both files stay (in
+//! `kept`, [`KEPT_SERVES_OTHER_PLUGINS`]), never one without the other ([`keep_red4ext`]).
+//!
+//! A known loader may name a **plugin folder** ([`KnownLoader::plugins`]): a package's files in a
+//! folder directly below it are claimed whole ([`crate::game_folders`]).
 
 use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::companion_root::{LEFT_HOLD, holds_in, write_hold_named};
 use crate::digest::sha256_hex;
 use crate::doorstop;
-use crate::error::{LauncherError, Result, codes};
+use crate::error::Result;
 use crate::game_dirs::GameDirs;
 use crate::ledger::Ledger;
 use crate::package::{GiPackage, PackFile};
 use crate::paths::{Root, find_any_case};
 
-/// A loader a player may already have, which an install shares rather than replaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KnownLoader {
+/// A loader a player may already have, which an install shares rather than replaces; recorded on
+/// a game file (`GameFileAction::loader`, `LedgerGameFile::loader`) for RED4ext's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KnownLoader {
     Doorstop,
     Red4ext,
 }
@@ -59,11 +68,11 @@ const RED4EXT_PLUGINS: &[&str] = &["red4ext", "plugins"];
 const RED4EXT_MARK: &str = "red4ext";
 
 impl KnownLoader {
-    const ALL: [KnownLoader; 2] = [KnownLoader::Doorstop, KnownLoader::Red4ext];
+    pub(crate) const ALL: [KnownLoader; 2] = [KnownLoader::Doorstop, KnownLoader::Red4ext];
 
     /// The plugin folder its plugins go in, below the install folder: each folder below it a
-    /// package places files in is claimed whole.
-    fn plugins(self) -> Option<&'static [&'static str]> {
+    /// package places files in is claimed whole ([`crate::game_folders`]).
+    pub(crate) fn plugins(self) -> Option<&'static [&'static str]> {
         match self {
             KnownLoader::Doorstop => None,
             KnownLoader::Red4ext => Some(RED4EXT_PLUGINS),
@@ -72,7 +81,7 @@ impl KnownLoader {
 }
 
 /// The spelling ([`GameDirs::spelling`]) of a path below the install folder.
-fn spelled(dirs: &GameDirs, below_root: &[&str]) -> String {
+pub(crate) fn spelled(dirs: &GameDirs, below_root: &[&str]) -> String {
     let rel: Vec<String> = below_root.iter().map(|c| (*c).to_owned()).collect();
     dirs.spelling(Root::Install, &rel)
 }
@@ -126,69 +135,65 @@ fn red4ext_present(dirs: &GameDirs, exe_machine: Option<u16>) -> Option<String> 
         .then(|| sha256_hex(&bytes))
 }
 
-/// Planning: the digest of the file already at `path` — where the package's game file `f`, spelled
-/// `rel`, goes — when it is part of a known loader the player has that does what ours was shipped
-/// to do: then it is shared, never written. `None`: not shared. `hijack`: the name is one a
-/// loader hijack-loads by ([`crate::plan::LoaderPolicy::hijack`]): only then is it asked as a
-/// Doorstop.
+/// Planning: whether the package ships RED4ext — a game file at RED4ext's loader's place that IS
+/// RED4ext's loader, and one at RED4ext's own place. Only then are those two files RED4ext's
+/// ([`loader_of`]), shared with the player's or placed as ours; a package with a `winmm.dll` alone
+/// is no RED4ext, whatever that file is.
+pub(crate) fn ships_red4ext(pkg: &GiPackage, dirs: &GameDirs) -> Result<bool> {
+    let named = |want: &str| {
+        pkg.game_files
+            .iter()
+            .find(|g| dirs.spelling(g.root, &g.rel).eq_ignore_ascii_case(want))
+    };
+    let (Some(proxy), Some(_)) = (named(RED4EXT_PROXY), named(&spelled(dirs, RED4EXT_CORE))) else {
+        return Ok(false);
+    };
+    Ok(is_red4ext_loader(&pkg.read(&mut pkg.archive()?, proxy)?))
+}
+
+/// The known loader a package's game file spelled `rel` belongs to, as planning records it:
+/// RED4ext's for its two files in a package that ships it (`red4ext`, [`ships_red4ext`]); `None`
+/// otherwise (Doorstop is never recorded).
+pub(crate) fn loader_of(dirs: &GameDirs, rel: &str, red4ext: bool) -> Option<KnownLoader> {
+    (red4ext && is_red4ext_file(dirs, rel)).then_some(KnownLoader::Red4ext)
+}
+
+/// Planning: the digest of the file already at `path` — where the package's game file `f`, of
+/// `loader` ([`loader_of`]), goes — when it is part of a known loader the player has that does
+/// what ours was shipped to do: then it is shared, never written. `None`: not shared. `hijack`:
+/// the name is one a loader hijack-loads by ([`crate::plan::LoaderPolicy::hijack`]): only then
+/// is it asked as a Doorstop.
 pub(crate) fn share(
     pkg: &GiPackage,
     f: &PackFile,
-    rel: &str,
+    loader: Option<KnownLoader>,
     path: &Path,
     dirs: &GameDirs,
     exe_machine: Option<u16>,
     hijack: bool,
 ) -> Result<Option<String>> {
-    for loader in KnownLoader::ALL {
-        let shared = match loader {
-            KnownLoader::Doorstop if hijack => {
-                let Some(theirs) = doorstop::read_proxy(path) else {
-                    continue;
-                };
-                let ours = pkg.read(&mut pkg.archive()?, f)?;
-                let args = &pkg.manifest().launch.args;
-                doorstop::stands_in(&ours, &theirs, exe_machine, args).then(|| sha256_hex(&theirs))
-            }
-            KnownLoader::Doorstop => None,
-            KnownLoader::Red4ext => red4ext_share(pkg, rel, path, dirs, exe_machine)?,
+    if loader == Some(KnownLoader::Red4ext) {
+        let Some(proxy) = red4ext_present(dirs, exe_machine) else {
+            return Ok(None);
         };
-        if shared.is_some() {
-            return Ok(shared);
-        }
+        let is_proxy = dirs
+            .spelling(f.root, &f.rel)
+            .eq_ignore_ascii_case(RED4EXT_PROXY);
+        return Ok(if is_proxy {
+            Some(proxy)
+        } else {
+            read_file(path).map(|b| sha256_hex(&b))
+        });
     }
-    Ok(None)
-}
-
-/// [`share`] for RED4ext: `rel` is one of its two files, the package's own loader is RED4ext's,
-/// and the player's RED4ext is there ([`red4ext_present`]). The digest is of the file at `path`
-/// as read now.
-fn red4ext_share(
-    pkg: &GiPackage,
-    rel: &str,
-    path: &Path,
-    dirs: &GameDirs,
-    exe_machine: Option<u16>,
-) -> Result<Option<String>> {
-    if !is_red4ext_file(dirs, rel) {
+    if !hijack {
         return Ok(None);
     }
-    let Some(ours) = pkg.game_files.iter().find(|g| {
-        dirs.spelling(g.root, &g.rel)
-            .eq_ignore_ascii_case(RED4EXT_PROXY)
-    }) else {
+    let Some(theirs) = doorstop::read_proxy(path) else {
         return Ok(None);
     };
-    if !is_red4ext_loader(&pkg.read(&mut pkg.archive()?, ours)?) {
-        return Ok(None);
-    }
-    let Some(proxy) = red4ext_present(dirs, exe_machine) else {
-        return Ok(None);
-    };
-    if rel.eq_ignore_ascii_case(RED4EXT_PROXY) {
-        return Ok(Some(proxy));
-    }
-    Ok(read_file(path).map(|b| sha256_hex(&b)))
+    let ours = pkg.read(&mut pkg.archive()?, f)?;
+    let args = &pkg.manifest().launch.args;
+    Ok(doorstop::stands_in(&ours, &theirs, exe_machine, args).then(|| sha256_hex(&theirs)))
 }
 
 /// A plain file's bytes (a link is never followed), at most [`MAX_SHARED_BYTES`].
@@ -208,194 +213,80 @@ fn read_file(path: &Path) -> Option<Vec<u8>> {
 /// The most of a shared loader's file read to hash it (RED4ext's own DLL is a few MB).
 const MAX_SHARED_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Whether an install's game files (`rels`, spellings) include RED4ext itself: only then is the
-/// `winmm.dll` among them RED4ext's loader (a Doorstop may go by that name too).
-pub(crate) fn ships_red4ext<'a>(dirs: &GameDirs, mut rels: impl Iterator<Item = &'a str>) -> bool {
-    let core = spelled(dirs, RED4EXT_CORE);
-    rels.any(|r| r.eq_ignore_ascii_case(&core))
-}
-
-/// Play: whether the file of the install at `rel` that is a known loader's — shared, reused, or
-/// ours relinked — still does the job. One of RED4ext's files of an install that ships RED4ext
-/// (`red4ext`, [`ships_red4ext`]): the player's RED4ext is still there ([`red4ext_present`]);
-/// any other: `doorstop` of the proxy's bytes, as read now.
+/// Play: whether the file of the install of `loader` (its record) — shared, reused, or ours
+/// relinked — still does the job. RED4ext's: the player's RED4ext is still there
+/// ([`red4ext_present`]); any other: `doorstop` of the proxy's bytes, as read now.
 pub(crate) fn still_serves(
     dirs: &GameDirs,
-    rel: &str,
+    loader: Option<KnownLoader>,
     path: Option<&Path>,
     exe_machine: Option<u16>,
-    red4ext: bool,
     doorstop: &dyn Fn(&[u8]) -> bool,
 ) -> bool {
-    if red4ext && is_red4ext_file(dirs, rel) {
+    if loader == Some(KnownLoader::Red4ext) {
         return red4ext_present(dirs, exe_machine).is_some();
     }
     path.and_then(doorstop::read_proxy)
         .is_some_and(|bytes| doorstop(&bytes))
 }
 
-/// Play: whether a file at `rel` of an install that ships RED4ext (`red4ext`) is one of RED4ext's,
-/// which the player may update over ours: then it is theirs once their RED4ext is there
-/// ([`still_serves`]), as a Doorstop proxy relinked by its manager is.
-pub(crate) fn relinkable(dirs: &GameDirs, rel: &str, red4ext: bool) -> bool {
-    red4ext && is_red4ext_file(dirs, rel)
-}
+/// [`crate::UninstallReport::kept_reasons`]: a RED4ext we placed that the plugin folder's other
+/// plugins (the player's) load through now.
+pub const KEPT_SERVES_OTHER_PLUGINS: &str = "serves-other-plugins";
 
-/// The plugin folders `rels` (spellings) place files in: each a known loader's plugin folder's
-/// child, as its spelling's components, once each (by letter case).
-fn plugin_folders<'a>(dirs: &GameDirs, rels: impl Iterator<Item = &'a str>) -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = Vec::new();
-    let roots: Vec<Vec<String>> = KnownLoader::ALL
+/// Uninstall: whether the RED4ext `ledger` placed stays — BOTH files, never one without the other
+/// (a loader with no RED4ext, or RED4ext with no loader, is a broken RED4ext for the player):
+/// RED4ext's plugin folder holds something that is not one of the ledger's own plugin folders (a
+/// plugin the player installed through ours; a link or a file in its place counts too), or one
+/// of our two files is no longer ours (the player put their own RED4ext over half of it).
+pub(crate) fn keep_red4ext(dirs: &GameDirs, ledger: &Ledger) -> bool {
+    let ours: Vec<&crate::ledger::LedgerGameFile> = ledger
+        .game_files
         .iter()
-        .filter_map(|l| l.plugins())
-        .map(|p| {
-            // The spelling of a file two below it: the folder's own spelling is what precedes.
-            let mut probe: Vec<&str> = p.to_vec();
-            probe.extend(["x", "y"]);
-            let s = spelled(dirs, &probe);
-            let mut comps: Vec<String> = s.split('/').map(str::to_owned).collect();
-            comps.truncate(comps.len() - 2);
-            comps
-        })
+        .filter(|g| g.loader == Some(KnownLoader::Red4ext) && g.action == crate::GameAction::Add)
         .collect();
-    for rel in rels {
-        let comps: Vec<&str> = rel.split('/').collect();
-        for root in &roots {
-            let below = comps.len() > root.len() + 1
-                && root
-                    .iter()
-                    .zip(&comps)
-                    .all(|(a, b)| a.eq_ignore_ascii_case(b));
-            if !below {
-                continue;
-            }
-            let folder: Vec<String> = comps[..=root.len()]
-                .iter()
-                .map(|c| (*c).to_owned())
-                .collect();
-            if !out.iter().any(|o| {
-                o.len() == folder.len()
-                    && o.iter()
-                        .zip(&folder)
-                        .all(|(a, b)| a.eq_ignore_ascii_case(b))
-            }) {
-                out.push(folder);
-            }
-        }
+    if ours.is_empty() {
+        return false;
     }
-    out
-}
-
-/// Whether `ledger` places a game file below `folder` (a spelling's components).
-fn places_below(ledger: &Ledger, folder: &[String]) -> bool {
-    ledger.game_files.iter().any(|g| {
-        let comps: Vec<&str> = g.rel.split('/').collect();
-        comps.len() > folder.len()
-            && folder
-                .iter()
-                .zip(&comps)
-                .all(|(a, b)| a.eq_ignore_ascii_case(b))
-    })
-}
-
-/// The hold the last uninstall leaves in a plugin folder it could not remove: it names the
-/// integration, so a later install of it takes the folder back, and no other integration's can.
-#[derive(Debug, Serialize, Deserialize)]
-struct LeftHold {
-    integration: String,
-    #[serde(default)]
-    left: bool,
-}
-
-/// Whether the left hold in `dir` names `integration`.
-fn left_for(dir: &Path, integration: &str) -> bool {
-    holds_in::<LeftHold>(dir, "")
-        .iter()
-        .any(|(name, h)| name == LEFT_HOLD && h.left && h.integration == integration)
-}
-
-fn taken(folder: &[String]) -> LauncherError {
-    LauncherError::new(codes::PLUGIN_FOLDER_TAKEN).with("folder", folder.join("/"))
-}
-
-/// Planning: every plugin folder `rels` (the plan's spellings) place files in is absent, or this
-/// integration's — `here` (the installed ledger, when its files are in these folders) places a
-/// file below it, or it holds this integration's left hold. `plugin-folder-taken{folder}`
-/// otherwise (the player's own plugin, another integration's); `path-escapes` for a link or a
-/// file on the way.
-pub(crate) fn check_plugin_folders<'a>(
-    dirs: &GameDirs,
-    rels: impl Iterator<Item = &'a str>,
-    here: Option<&Ledger>,
-    integration: &str,
-) -> Result<()> {
-    for folder in plugin_folders(dirs, rels) {
-        // The folder, when it and every folder on the way are real folders (a link is
-        // `path-escapes`; a file in its place is the install's own refusal as it writes).
-        let mut probe = folder.clone();
-        probe.push("x".to_owned());
-        let Some(dir) = dirs
-            .existing_target(&probe)?
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-        else {
-            continue;
-        };
-        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        if here.is_some_and(|l| places_below(l, &folder)) || left_for(&dir, integration) {
-            continue;
-        }
-        return Err(taken(&folder));
+    let changed = ours.iter().any(|g| {
+        GameDirs::checked(&g.rel)
+            .and_then(|c| dirs.existing_target(&c))
+            .ok()
+            .flatten()
+            .and_then(|p| crate::paths::file_state(&p).ok())
+            .is_some_and(|s| {
+                s != crate::paths::FileState::Absent
+                    && s != (crate::paths::FileState::File {
+                        sha256: g.sha256.clone(),
+                    })
+            })
+    });
+    if changed {
+        return true;
     }
-    Ok(())
-}
-
-/// Install: the left hold in each plugin folder the plan places files in goes, once its files are
-/// in place: the ledger holds the folder now.
-pub(crate) fn take_back<'a>(dirs: &GameDirs, rels: impl Iterator<Item = &'a str>) {
-    for folder in plugin_folders(dirs, rels) {
-        let hold = dirs.path_of(&folder).join(LEFT_HOLD);
-        if std::fs::symlink_metadata(&hold).is_ok_and(|m| m.is_file()) {
-            let _ = std::fs::remove_file(&hold);
-        }
-    }
-}
-
-/// Uninstall, once the game files are undone: each plugin folder `ledger` placed files in goes
-/// when nothing but empty folders is left in it; otherwise (a file the player changed or put
-/// there, one our plugin wrote) it stays with a left hold naming the integration. Best effort:
-/// the files are undone already. A link is never followed or removed through.
-pub(crate) fn leave_plugin_folders(dirs: &GameDirs, ledger: &Ledger) {
-    let rels = ledger.game_files.iter().map(|g| g.rel.as_str());
-    for folder in plugin_folders(dirs, rels) {
-        let dir = dirs.path_of(&folder);
-        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        remove_empty(&dir);
-        if std::fs::remove_dir(&dir).is_ok() {
-            continue;
-        }
-        let hold = LeftHold {
-            integration: ledger.integration.id.clone(),
-            left: true,
-        };
-        let (base, rel) = dirs.locate(&folder);
-        let _ = write_hold_named(base, rel, LEFT_HOLD, &hold);
-    }
-}
-
-/// Removes every empty folder below `dir` (deepest first), never following a link.
-fn remove_empty(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let plugins = spelled(dirs, &[RED4EXT_PLUGINS[0], RED4EXT_PLUGINS[1], "x"]);
+    let Ok(probe) = GameDirs::checked(&plugins) else {
+        return false;
     };
-    for e in entries.flatten() {
-        let p = e.path();
-        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
-            remove_empty(&p);
-            let _ = std::fs::remove_dir(&p);
-        }
-    }
+    let dir = match dirs.existing_target(&probe) {
+        Ok(Some(p)) => p.parent().map(Path::to_path_buf),
+        Ok(None) => return false,
+        // A link on the way: not ours to judge, so not ours to take away.
+        Err(_) => return true,
+    };
+    let Some(dir) = dir else {
+        return false;
+    };
+    let own: Vec<String> =
+        crate::game_folders::claimed(dirs, ledger.game_files.iter().map(|g| g.rel.as_str()), None)
+            .into_iter()
+            .filter_map(|f| f.last().cloned())
+            .collect();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return std::fs::symlink_metadata(&dir).is_ok();
+    };
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        !own.iter().any(|o| o.eq_ignore_ascii_case(&name))
+    })
 }

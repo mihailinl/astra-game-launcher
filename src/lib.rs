@@ -35,6 +35,7 @@ pub mod flatpak;
 mod former;
 mod game;
 mod game_dirs;
+mod game_folders;
 mod ini;
 mod install;
 mod known_loader;
@@ -89,6 +90,7 @@ pub use install::{
     KEPT_FOLDER_GAINED_FILES, PROTON_RECORD_REFUSED, UninstallReport, install, install_in,
     installed, restore_game_files, uninstall, uninstall_with,
 };
+pub use known_loader::{KEPT_SERVES_OTHER_PLUGINS, KnownLoader};
 pub use launch::{
     LINK_FILE_ENV, LINK_FILE_SCHEMA, LinkFile, MODS_CHOICE_UNREADABLE, MODS_PACK_PATH_REFUSED,
     ProcessPlan, STEAM_LAUNCH_OPTIONS_DOORSTOP, Spawn, StdSpawn, SteamCommand, find_steam,

@@ -211,8 +211,16 @@ pub(crate) fn prepare_target(root: &Path, rel: &[String]) -> Result<PathBuf> {
     let Some((last, parents)) = rel.split_last() else {
         return Err(escapes(""));
     };
+    let target = make_folders(root, parents)?.join(last);
+    check_regular_or_absent(&target)?;
+    Ok(target)
+}
+
+/// Creates the folders `rel` below the canonical `root` one by one, refusing every link on the
+/// way, re-checks the jail on the resolved folder, and returns it (canonical).
+pub(crate) fn make_folders(root: &Path, rel: &[String]) -> Result<PathBuf> {
     let mut cur = root.to_path_buf();
-    for c in parents {
+    for c in rel {
         cur.push(c);
         match fs::symlink_metadata(&cur) {
             Ok(m) if m.file_type().is_symlink() => return Err(escapes(&cur.display().to_string())),
@@ -240,9 +248,7 @@ pub(crate) fn prepare_target(root: &Path, rel: &[String]) -> Result<PathBuf> {
     if !resolved.starts_with(root) {
         return Err(escapes(&cur.display().to_string()));
     }
-    let target = resolved.join(last);
-    check_regular_or_absent(&target)?;
-    Ok(target)
+    Ok(resolved)
 }
 
 /// The path of `rel` below the canonical `root` when every parent folder exists as a real

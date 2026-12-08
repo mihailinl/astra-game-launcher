@@ -291,7 +291,7 @@ fn a_red4ext_updated_over_ours_becomes_theirs() {
 }
 
 /// The plugin's folder is claimed: one that exists and is not this integration's is
-/// `plugin-folder-taken`; one the last uninstall could not remove stays this integration's.
+/// `game-folder-taken`; one the last uninstall could not remove stays this integration's.
 #[test]
 fn the_plugin_folder_is_claimed() {
     let w = World::new().with_their_red4ext();
@@ -303,7 +303,7 @@ fn the_plugin_folder_is_claimed() {
     assert_eq!(
         (e.code, e.param("folder")),
         (
-            codes::PLUGIN_FOLDER_TAKEN,
+            codes::GAME_FOLDER_TAKEN,
             Some("${game_root}/red4ext/plugins/AstraRED4")
         )
     );
@@ -325,12 +325,153 @@ fn the_plugin_folder_is_claimed() {
     );
     let other = package_with("someone.else", "AstraRED4", &ours());
     let e = plan_install(&other, &w.target(), &w.profile()).unwrap_err();
-    assert_eq!(e.code, codes::PLUGIN_FOLDER_TAKEN);
+    assert_eq!(e.code, codes::GAME_FOLDER_TAKEN);
     plan_and_install(&package(), &w.target(), &w.profile());
     assert!(
         !w.root()
             .join("red4ext/plugins/AstraRED4/.astra-launcher-left.holds")
             .exists(),
         "the ledger holds it again"
+    );
+}
+
+/// Review F1: a RED4ext we placed that the player's own plugins load through now (they installed
+/// ArchiveXL into `red4ext/plugins/`, or reinstalled the very same RED4ext and a plugin) stays —
+/// both files, in `kept` — while our plugin goes. Without such a plugin both go (above).
+#[test]
+fn our_red4ext_stays_while_their_plugins_load_through_it() {
+    let w = World::new();
+    plan_and_install(&package(), &w.target(), &w.profile());
+    write(
+        &w.root().join("red4ext/plugins/ArchiveXL/ArchiveXL.dll"),
+        b"MZ ArchiveXL",
+    );
+    let r = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(r.removed, [PLUGIN_REL]);
+    assert_eq!(r.kept, ["${game_root}/red4ext/RED4ext.dll", "winmm.dll"]);
+    for k in &r.kept {
+        assert_eq!(
+            r.kept_reasons.get(k).map(String::as_str),
+            Some(astra_game_launcher::KEPT_SERVES_OTHER_PLUGINS)
+        );
+    }
+    assert_eq!(
+        fs::read(w.root().join("bin/x64/winmm.dll")).unwrap(),
+        ours()
+    );
+    assert_eq!(
+        fs::read(w.root().join("red4ext/RED4ext.dll")).unwrap(),
+        CORE
+    );
+    assert!(!w.root().join("red4ext/plugins/AstraRED4").exists());
+}
+
+/// Review F1: never one without the other — the player put their own RED4ext.dll over ours and
+/// left our loader: both stay, though no other plugin is there.
+#[test]
+fn half_a_red4ext_is_never_left_behind() {
+    let w = World::new();
+    plan_and_install(&package(), &w.target(), &w.profile());
+    write(&w.root().join("red4ext/RED4ext.dll"), THEIR_CORE);
+    let r = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(r.removed, [PLUGIN_REL]);
+    assert!(w.root().join("bin/x64/winmm.dll").is_file());
+    assert_eq!(
+        fs::read(w.root().join("red4ext/RED4ext.dll")).unwrap(),
+        THEIR_CORE
+    );
+}
+
+/// Review F3: a package with RED4ext's loader but not RED4ext itself ships no RED4ext: nothing is
+/// shared with the player's (`foreign-loader`, as before 0.9.0), and nothing is recorded as one.
+#[test]
+fn a_package_without_red4ext_itself_shares_nothing() {
+    let w = World::new().with_their_red4ext();
+    let m = format!(
+        "schema = 1\n\n[integration]\nid = \"astra.half\"\nname = \"Half\"\nversion = \"1.0.0\"\nauthors = [\"t\"]\nlicense = \"MIT\"\n\n[target]\nexe = \"{EXE}\"\nplatforms = [\"windows-x64\"]\nanti_cheat = \"none\"\n\n[[game_files]]\nfrom = \"winmm.dll\"\nto = \"${{game}}/winmm.dll\"\n"
+    );
+    let ours = ours();
+    let pkg = open(&zip(&[
+        E::File("astra-gi.toml", m.as_bytes()),
+        E::File("winmm.dll", &ours),
+    ]))
+    .unwrap();
+    let e = plan_install(&pkg, &w.target(), &w.profile()).unwrap_err();
+    assert_eq!(
+        (e.code, e.param("file")),
+        (codes::FOREIGN_LOADER, Some("winmm.dll"))
+    );
+    let w = World::new();
+    let plan = plan_install(&pkg, &w.target(), &w.profile()).unwrap();
+    assert_eq!(plan.game_files[0].loader, None);
+}
+
+/// Review S1: the plan records which files are RED4ext's, and the ledger keeps it (schema 7, so
+/// a launcher that reads no such record refuses it) — also for a game whose program is at the
+/// install folder's top, where no file is spelled `${game_root}/…`.
+#[test]
+fn red4ext_files_are_recorded_as_red4ext_s() {
+    let w = World::new();
+    let plan = plan_and_install(&package(), &w.target(), &w.profile());
+    let loaders: Vec<_> = plan.game_files.iter().map(|g| g.loader).collect();
+    use astra_game_launcher::KnownLoader::Red4ext;
+    assert_eq!(loaders, [Some(Red4ext), Some(Red4ext), None]);
+
+    let top = Tmp::new("top");
+    write(&top.join("Game.exe"), &pe_with_options(X64, &[], b"game"));
+    let m = manifest("astra.top", "AstraRED4").replace(EXE, "Game.exe");
+    let pkg = open(&zip(&[
+        E::File("astra-gi.toml", m.as_bytes()),
+        E::File("winmm.dll", &ours()),
+        E::File("red4ext/RED4ext.dll", CORE),
+        E::File("AstraRED4/AstraRED4.dll", PLUGIN),
+    ]))
+    .unwrap();
+    let profile = w.profiles.join("top");
+    let plan = plan_and_install(
+        &pkg,
+        &target(top.path(), "Game.exe", None, Platform::Windows),
+        &profile,
+    );
+    assert_eq!(plan.game_files[1].rel_path, "red4ext/RED4ext.dll");
+    let l: serde_json::Value =
+        serde_json::from_slice(&fs::read(profile.join("astra-launcher-ledger.json")).unwrap())
+            .unwrap();
+    assert_eq!(l["schema"], 7);
+    assert_eq!(l["game_files"][0]["loader"], "red4ext");
+}
+
+/// Review F4: a plugin folder reached through a link at uninstall is left exactly as it is, and
+/// nothing behind the link is removed or written.
+#[cfg(unix)]
+#[test]
+fn a_linked_plugin_folder_is_never_acted_through() {
+    let w = World::new();
+    plan_and_install(&package(), &w.target(), &w.profile());
+    let elsewhere = Tmp::new("elsewhere");
+    fs::create_dir_all(elsewhere.join("AstraRED4/empty")).unwrap();
+    fs::remove_dir_all(w.root().join("red4ext/plugins")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), w.root().join("red4ext/plugins")).unwrap();
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert!(elsewhere.join("AstraRED4/empty").is_dir());
+    assert_eq!(
+        fs::read_dir(elsewhere.join("AstraRED4")).unwrap().count(),
+        1
+    );
+}
+
+/// Review (a): a plugin folder that exists in another letter case is the same folder to Windows
+/// and Wine: taken.
+#[test]
+fn a_plugin_folder_in_another_letter_case_is_taken() {
+    let w = World::new().with_their_red4ext();
+    fs::create_dir_all(w.root().join("red4ext/plugins/astrared4")).unwrap();
+    let e = plan_install(&package(), &w.target(), &w.profile()).unwrap_err();
+    assert_eq!(
+        (e.code, e.param("folder")),
+        (
+            codes::GAME_FOLDER_TAKEN,
+            Some("${game_root}/red4ext/plugins/AstraRED4")
+        )
     );
 }

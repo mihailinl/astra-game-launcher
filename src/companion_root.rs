@@ -16,8 +16,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::digest::sha256_hex;
 use crate::error::{LauncherError, Result, codes};
@@ -214,6 +214,85 @@ pub(crate) fn holds_in<T: DeserializeOwned>(dir: &Path, own: &str) -> Vec<(Strin
         out.push((name, hold));
     }
     out
+}
+
+/// **A folder one integration claims whole** — an accessory pack's ([`crate::accessories`]), a game
+/// plugin folder or a community integration's own folder in the game ([`crate::game_folders`]):
+/// claimed by creating it ([`claim_folder`]), held while installed, and — when the last
+/// uninstall cannot remove it because something stays in it — left with a [`LEFT_HOLD`] naming the
+/// integration ([`leave_folder`]), which a later install of it takes back ([`take_back`]).
+/// Another integration's install is refused there. The one set of rules for all three.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct LeftHold {
+    pub(crate) schema: u32,
+    pub(crate) integration: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) profile: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) left: bool,
+}
+
+/// What every hold names: the integration.
+#[derive(Deserialize)]
+struct Names {
+    integration: String,
+}
+
+/// Whether a hold in `dir` (any: a profile's or a left one) names `integration`.
+pub(crate) fn held_by(dir: &Path, integration: &str) -> bool {
+    holds_in::<Names>(dir, "")
+        .iter()
+        .any(|(_, h)| h.integration == integration)
+}
+
+/// Claims `<parent>/<name>` (`parent` a real folder) for `integration`: the folder is CREATED here
+/// (`create_dir`, which only one caller can win), or it already exists, a real folder, and a hold
+/// in it names `integration` (or `ours`: the caller knows it is this integration's). `Ok(false)`:
+/// it is someone else's. A link in its place is `path-escapes`.
+pub(crate) fn claim_folder(
+    parent: &Path,
+    name: &str,
+    integration: &str,
+    ours: bool,
+) -> Result<bool> {
+    let dir = parent.join(name);
+    match fs::create_dir(&dir) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => match fs::symlink_metadata(&dir) {
+            Ok(m) if m.file_type().is_symlink() => Err(escapes(&dir, "link")),
+            Ok(m) if m.is_dir() => Ok(ours || held_by(&dir, integration)),
+            Ok(_) => Ok(false),
+            Err(e) => Err(LauncherError::io_at(&e, &dir)),
+        },
+        Err(e) => Err(LauncherError::io_at(&e, &dir)),
+    }
+}
+
+/// The last uninstall's end for a claimed folder `dir` (`rel` below the canonical `root`, the
+/// integration's files already gone): removed when empty, else left with `hold` as its
+/// [`LEFT_HOLD`]. Whether it was removed.
+pub(crate) fn leave_folder<T: Serialize>(
+    root: &Path,
+    rel: &[String],
+    dir: &Path,
+    hold: &T,
+) -> Result<bool> {
+    if fs::remove_dir(dir).is_ok() {
+        return Ok(true);
+    }
+    if fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        write_hold_named(root, rel, LEFT_HOLD, hold)?;
+    }
+    Ok(false)
+}
+
+/// An install's end for a claimed folder `dir`: a [`LEFT_HOLD`] in it has done its job.
+pub(crate) fn take_back(dir: &Path) -> Result<()> {
+    let left = dir.join(LEFT_HOLD);
+    if fs::symlink_metadata(&left).is_ok_and(|m| m.is_file()) {
+        fs::remove_file(&left).map_err(|e| LauncherError::io_at(&e, &left))?;
+    }
+    Ok(())
 }
 
 /// Whether a hold's profile still holds a ledger: a hold whose profile no longer does (removed

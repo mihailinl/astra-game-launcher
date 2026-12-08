@@ -30,7 +30,9 @@ use crate::plan::{GameAction, Provenance};
 /// that no later install could ever take it back (`accessory-pack-taken`), or 7 for one with a
 /// game file below the game's install folder outside the program's (`${game_root}/…`,
 /// [`crate::game_dirs`]), which an older launcher would look for below the program's folder,
-/// find missing, and so leave in the game for good at uninstall. [`read`] judges the
+/// find missing, and so leave in the game for good at uninstall — or with a game file of a known
+/// loader recorded (`LedgerGameFile::loader`), whose uninstall an older launcher would not keep
+/// for the player's plugins that run through it (it reads no such field). [`read`] judges the
 /// schema before the shape, so from this launcher on a newer ledger is `schema-too-new` rather
 /// than a parse failure (launchers 0.3.1 and 0.4.1 already do: both refuse a schema-4 to 7
 /// ledger so); a launcher from before schema 3 parsed the shape first and fails on a schema-3
@@ -89,6 +91,11 @@ pub struct LedgerGameFile {
     pub action: GameAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<LedgerBackup>,
+    /// The known loader this file is part of, as the plan recorded it
+    /// (`GameFileAction::loader`): what Play and uninstall judge it as. Absent otherwise; a ledger
+    /// with one is schema 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<crate::known_loader::KnownLoader>,
 }
 
 /// What sat beside a Doorstop proxy before Astra first added it to this game: the yardstick for
@@ -258,7 +265,7 @@ fn schema_for(ledger: &Ledger) -> u32 {
     if ledger
         .game_files
         .iter()
-        .any(|g| crate::game_dirs::below_game_root(&g.rel))
+        .any(|g| crate::game_dirs::below_game_root(&g.rel) || g.loader.is_some())
     {
         7
     } else if ledger.accessories.is_some() {
