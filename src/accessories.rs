@@ -447,7 +447,7 @@ pub(crate) fn plan(
     // but a file (or nothing) where a file goes. Install checks again as it writes.
     if let Some(canon) = &canonical {
         for p in &pkg.accessory_packs {
-            let Some(dir) = existing_dir(canon, &[DIR, &p.pack])? else {
+            let Some(dir) = pack_dir(canon, &p.pack)? else {
                 continue;
             };
             if !owned_by(&dir, id) {
@@ -507,6 +507,31 @@ pub(crate) fn ledger_of(plan: &AccessoriesPlan) -> LedgerAccessories {
     }
 }
 
+/// `<root>/accessories/` as it is now, below the canonical `root`: `None` when it is not there.
+/// A link (a junction on Windows) there is refused with words of its own,
+/// `path-escapes{reason=accessories-folder-is-a-link}`: the engine follows one, this launcher
+/// never writes through one (debt row 59).
+fn accessories_dir(root: &Path) -> Result<Option<PathBuf>> {
+    let base = root.join(DIR);
+    if fs::symlink_metadata(&base).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(LauncherError::new(codes::PATH_ESCAPES)
+            .with("path", base.display().to_string())
+            .with("reason", "accessories-folder-is-a-link")
+            .with(
+                "detail",
+                "the companion's accessories folder is a link or a junction to another place; Astra installs accessory packs only into a real folder there",
+            ));
+    }
+    existing_dir(root, &[DIR])
+}
+
+/// `<root>/accessories/<pack>/` as it is now: [`accessories_dir`]'s refusal first, then
+/// [`existing_dir`]'s.
+fn pack_dir(root: &Path, pack: &str) -> Result<Option<PathBuf>> {
+    accessories_dir(root)?;
+    existing_dir(root, &[DIR, pack])
+}
+
 /// Makes `<root>/accessories/<pack>/` this integration's to write into, below the canonical
 /// `root`: the folder is CREATED here (`create_dir`, which only one caller can win), or it
 /// already exists and one of its holds names `integration`. So two integrations installing the
@@ -516,24 +541,22 @@ pub(crate) fn ledger_of(plan: &AccessoriesPlan) -> LedgerAccessories {
 fn claim(root: &Path, pack: &str, integration: &str) -> Result<()> {
     let io = |e: std::io::Error, p: &Path| LauncherError::io_at(&e, p);
     let base = root.join(DIR);
-    if existing_dir(root, &[DIR])?.is_none() {
+    if accessories_dir(root)?.is_none() {
         match fs::create_dir(&base) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(io(e, &base)),
         }
         // Made by us or by someone at the same moment: a real folder either way, or refused.
-        existing_dir(root, &[DIR])?;
+        accessories_dir(root)?;
     }
     let dir = base.join(pack);
     match fs::create_dir(&dir) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            match existing_dir(root, &[DIR, pack])? {
-                Some(d) if owned_by(&d, integration) => Ok(()),
-                _ => Err(taken(pack)),
-            }
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => match pack_dir(root, pack)? {
+            Some(d) if owned_by(&d, integration) => Ok(()),
+            _ => Err(taken(pack)),
+        },
         Err(e) => Err(io(e, &dir)),
     }
 }
@@ -630,7 +653,7 @@ pub(crate) fn undo(
     let again = again.filter(|a| same_root(&a.user_root, &rec.user_root));
     let own = crate::companion_root::hold_name(profile);
     for pack in &rec.packs {
-        let dir = match existing_dir(&root, &[DIR, &pack.pack]) {
+        let dir = match pack_dir(&root, &pack.pack) {
             Ok(Some(d)) => d,
             Ok(None) => continue,
             Err(e) if through_link(&e) => {
@@ -750,7 +773,7 @@ pub(crate) fn prune(profile: &Path, old: &Ledger, new: &AccessoriesPlan) -> Resu
         let Some(placed) = new.packs.iter().find(|p| p.pack == pack.pack) else {
             continue;
         };
-        let Ok(Some(dir)) = existing_dir(&root, &[DIR, &pack.pack]) else {
+        let Ok(Some(dir)) = pack_dir(&root, &pack.pack) else {
             continue;
         };
         if holds_in::<Hold>(&dir, &own)

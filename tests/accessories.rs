@@ -575,6 +575,24 @@ fn of_two_integrations_planned_for_one_pack_the_first_install_wins() {
     assert!(!b.profile().join("astra-launcher-ledger.json").exists());
 }
 
+/// `<user root>/accessories` itself a link (a folder moved to another drive): never written
+/// through, and refused with a reason of its own, so the person is told what to change.
+#[cfg(unix)]
+#[test]
+fn an_accessories_folder_that_is_a_link_is_refused_in_words_of_its_own() {
+    let w = World::new();
+    let elsewhere = Tmp::new("moved-accessories");
+    fs::create_dir_all(w.root()).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), w.root().join("accessories")).unwrap();
+    let e = w.plan(&armour("1.0.0")).unwrap_err();
+    assert_eq!(
+        (e.code, e.param("reason")),
+        (codes::PATH_ESCAPES, Some("accessories-folder-is-a-link"))
+    );
+    assert!(e.param("detail").is_some());
+    assert!(fs::read_dir(elsewhere.path()).unwrap().next().is_none());
+}
+
 /// A runner installed into two games places into ONE pack folder: uninstalling it from one game
 /// leaves the pack the other still wears (its hold names it); the last uninstall removes it.
 #[test]

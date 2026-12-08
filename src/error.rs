@@ -58,6 +58,10 @@ pub mod codes {
     /// The game's platform is not in the manifest's `platforms`, or cannot be launched.
     pub const PLATFORM_UNSUPPORTED: &str = "platform-unsupported";
     // Install state.
+    /// A path leaves its root, or a link or a file stands on the way (`path`, `reason`). One
+    /// reason has words of its own: `accessories-folder-is-a-link` — the companion's
+    /// `<user root>/accessories` is a link or a junction, which the engine follows and the
+    /// launcher never writes through (with `detail`).
     pub const PATH_ESCAPES: &str = "path-escapes";
     pub const NOT_INSTALLED: &str = "not-installed";
     pub const GAME_RUNNING: &str = "game-running";
