@@ -1014,6 +1014,9 @@ fn astra_placed(ledger: Option<&Ledger>, dirs: Option<&GameDirs>, files: &[PathB
         })
         .collect();
     let exe = lower(dirs.exe());
+    let in_exe = |p: &[String]| p.len() >= exe.len() && p[..exe.len()] == *exe;
+    let below =
+        |g: &[String], folder: &[String]| g.len() > folder.len() && g[..folder.len()] == *folder;
     files.iter().any(|f| {
         if !f.starts_with(dirs.root()) {
             return false;
@@ -1022,12 +1025,19 @@ fn astra_placed(ledger: Option<&Ledger>, dirs: Option<&GameDirs>, files: &[PathB
         let Some((_, folder)) = file.split_last() else {
             return false;
         };
-        if folder == exe.as_slice() {
+        // Beside the program, or in a folder above it (the install folder, `bin/` of `bin/x64/`):
+        // Astra's only when the ledger placed that very file. Launcher 0.8.0 judged none above it
+        // Astra's; only a `${game_root}` file named exactly can be (review R3).
+        let above = folder.len() < exe.len() && exe[..folder.len()] == *folder;
+        if folder == exe.as_slice() || above {
             placed.contains(&file)
+        } else if in_exe(folder) {
+            // Below the program's folder: launcher 0.8.0's rule, unchanged.
+            placed.iter().any(|g| below(g, folder))
         } else {
-            placed
-                .iter()
-                .any(|g| g.len() > folder.len() && g[..folder.len()] == *folder)
+            // Elsewhere below the install folder: only a file the ledger placed outside the
+            // program's folder can make it Astra's.
+            placed.iter().any(|g| !in_exe(g) && below(g, folder))
         }
     })
 }
@@ -1422,6 +1432,10 @@ mod tests {
         assert!(placed("bin/x64/winmm.dll"));
         assert!(!placed("bin/x64/version.dll"));
         assert!(!placed("red4ext/plugins/TweakXL/TweakXL.dll"));
+        // A loader in a folder above the program's (`<root>/bin/`, the program in `bin/x64/`): the
+        // ledger's file beside the program does not make it Astra's (review R3).
+        assert!(!placed("bin/version.dll"));
+        assert!(!placed("loader.dll"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

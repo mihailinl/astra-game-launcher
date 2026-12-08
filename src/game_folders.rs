@@ -12,7 +12,8 @@
 //!   never taken for its own.
 //!
 //! A claimed folder that exists and is not this integration's — no file of its installed ledger
-//! below it, no hold of it inside — is `game-folder-taken{folder}`, compared in any letter case
+//! below it, no hold of it inside, and something in it but empty folders — is
+//! `game-folder-taken{folder}`, compared in any letter case
 //! (Windows and Wine see `ArchiveXL` and `archivexl` as one folder). The install claims it by
 //! creating it; the last uninstall removes it once empty, or leaves a hold naming the
 //! integration so that a later install of it takes it back: [`crate::companion_root`]'s one set of
@@ -101,22 +102,41 @@ fn on_disk(dirs: &GameDirs, folder: &[String]) -> Result<Option<PathBuf>> {
     let (Some(parent), Some(name)) = (target.parent(), folder.last()) else {
         return Ok(None);
     };
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return Ok(None);
-    };
-    for e in entries.flatten() {
-        if !e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
-            continue;
-        }
-        let p = e.path();
+    let no_link = |p: PathBuf| -> Result<Option<PathBuf>> {
         if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(LauncherError::new(codes::PATH_ESCAPES)
                 .with("path", p.display().to_string())
                 .with("reason", "link"));
         }
-        return Ok(Some(p));
+        Ok(Some(p))
+    };
+    // The exact spelling first: on a case-sensitive file system both `someone.mod/` and the
+    // player's `Someone.Mod/` may be there, and only the former is ours to act on.
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return no_link(target);
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Ok(None);
+    };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().eq_ignore_ascii_case(name) {
+            return no_link(e.path());
+        }
     }
     Ok(None)
+}
+
+/// Whether `dir` holds nothing but folders that hold nothing but folders (recursively; no file,
+/// no link): what a launcher before 0.9.0, whose uninstall removed no folder, leaves of a
+/// community integration's own folder. Unclaimed, as if absent (review R1).
+fn only_empty_folders(dir: &Path) -> bool {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().all(|e| only_empty_folders(&e.path()))
 }
 
 /// Whether `ledger` places a game file below `folder`.
@@ -131,7 +151,8 @@ fn places_below(ledger: &Ledger, folder: &[String]) -> bool {
     })
 }
 
-/// Planning: each of `folders` is absent, or this integration's — `here` (the installed ledger,
+/// Planning: each of `folders` is absent, holds nothing but empty folders (what an uninstall
+/// before 0.9.0 left behind: unclaimed), or this integration's — `here` (the installed ledger,
 /// when its files are in these folders) places a file below it, or a hold in it names
 /// `integration`. `game-folder-taken{folder}` otherwise.
 pub(crate) fn check(
@@ -146,7 +167,7 @@ pub(crate) fn check(
         };
         let held =
             std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) && held_by(&dir, integration);
-        if !held && !here.is_some_and(|l| places_below(l, folder)) {
+        if !held && !only_empty_folders(&dir) && !here.is_some_and(|l| places_below(l, folder)) {
             return Err(taken(folder));
         }
     }
@@ -163,9 +184,10 @@ pub(crate) fn claim(dirs: &GameDirs, folders: &[Vec<String>], integration: &str)
             continue;
         };
         let parent = make_folders(base, parents)?;
-        // There already, in any letter case: ours only by a hold of ours.
+        // There already, in any letter case: ours by a hold of ours, or unclaimed when it holds
+        // nothing but empty folders (an older launcher's uninstall left it so).
         let ours = match on_disk(dirs, folder)? {
-            Some(dir) => held_by(&dir, integration),
+            Some(dir) => held_by(&dir, integration) || only_empty_folders(&dir),
             None => claim_folder(&parent, name, integration, false)?,
         };
         if !ours {

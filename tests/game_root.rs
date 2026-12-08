@@ -434,3 +434,104 @@ fn a_community_folder_is_claimed_never_taken_over() {
     uninstall(&w.profile(), &w.target()).unwrap();
     assert!(!w.root().join("someone.mod").exists(), "empty: removed");
 }
+
+/// Review R1: launcher 0.8.0's uninstall removed no folder, so a community integration's own
+/// folder may be left empty (or holding only empty folders) by it. That is unclaimed, not
+/// someone else's: a reinstall claims it. One with a file in it is still taken.
+#[test]
+fn an_empty_folder_an_older_uninstall_left_is_claimed() {
+    let community = |w: &World| {
+        let pkg = open(&package(
+            "someone.mod",
+            "1.0.0",
+            &[("m.txt", "${game}/someone.mod/m.txt", MOD)],
+        ))
+        .unwrap();
+        let plan = plan_install_in(
+            &pkg,
+            &w.target(),
+            &w.profile(),
+            &astra_game_launcher::EngineSet::empty(),
+            Provenance::Community,
+            None,
+        )?;
+        install(
+            &pkg,
+            &plan,
+            &w.target(),
+            ACCEPT,
+            &astra_game_launcher::Ctx::silent(),
+        )?;
+        Ok::<_, astra_game_launcher::LauncherError>(())
+    };
+    for left in ["", "content/", "content/deeper/"] {
+        let w = World::new();
+        fs::create_dir_all(w.root().join("bin/x64/someone.mod").join(left)).unwrap();
+        community(&w).unwrap();
+        assert_eq!(
+            fs::read(w.root().join("bin/x64/someone.mod/m.txt")).unwrap(),
+            MOD
+        );
+    }
+    let w = World::new();
+    write(
+        &w.root().join("bin/x64/someone.mod/content/x.txt"),
+        b"someone's",
+    );
+    let e = community(&w).unwrap_err();
+    assert_eq!(
+        (e.code, e.param("folder")),
+        (codes::GAME_FOLDER_TAKEN, Some("someone.mod"))
+    );
+}
+
+/// Review R2: with our folder and the player's in another letter case both there (a
+/// case-sensitive file system), the install and the uninstall act on ours, by its exact spelling,
+/// and never touch theirs.
+#[test]
+fn the_exact_spelling_is_ours_beside_another_case() {
+    let w = World::new();
+    for theirs in ["Someone.Mod", "SOMEONE.MOD", "Someone.mod", "someone.MOD"] {
+        write(
+            &w.root().join(format!("bin/x64/{theirs}/theirs.txt")),
+            b"theirs",
+        );
+    }
+    if w.root().join("bin/x64/someone.mod").exists() {
+        return; // a case-insensitive file system: one folder, the player's.
+    }
+    fs::create_dir_all(w.root().join("bin/x64/someone.mod")).unwrap();
+    let before = snapshot(w.root());
+    let pkg = open(&package(
+        "someone.mod",
+        "1.0.0",
+        &[("m.txt", "${game}/someone.mod/m.txt", MOD)],
+    ))
+    .unwrap();
+    let plan = plan_install_in(
+        &pkg,
+        &w.target(),
+        &w.profile(),
+        &astra_game_launcher::EngineSet::empty(),
+        Provenance::Community,
+        None,
+    )
+    .unwrap();
+    install(
+        &pkg,
+        &plan,
+        &w.target(),
+        ACCEPT,
+        &astra_game_launcher::Ctx::silent(),
+    )
+    .unwrap();
+    uninstall(&w.profile(), &w.target()).unwrap();
+    let mut after = snapshot(w.root());
+    let mut before = before;
+    before.remove("bin/x64/someone.mod/");
+    after.remove("bin/x64/someone.mod/");
+    assert_eq!(
+        after, before,
+        "the player's folders untouched, no hold written into them"
+    );
+}

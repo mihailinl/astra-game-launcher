@@ -461,11 +461,14 @@ fn a_linked_plugin_folder_is_never_acted_through() {
 }
 
 /// Review (a): a plugin folder that exists in another letter case is the same folder to Windows
-/// and Wine: taken.
+/// and Wine: taken (holding a file; one holding only empty folders is unclaimed, review R1).
 #[test]
 fn a_plugin_folder_in_another_letter_case_is_taken() {
     let w = World::new().with_their_red4ext();
-    fs::create_dir_all(w.root().join("red4ext/plugins/astrared4")).unwrap();
+    write(
+        &w.root().join("red4ext/plugins/astrared4/astrared4.dll"),
+        b"MZ the player's",
+    );
     let e = plan_install(&package(), &w.target(), &w.profile()).unwrap_err();
     assert_eq!(
         (e.code, e.param("folder")),
