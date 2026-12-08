@@ -824,7 +824,7 @@ gi-probe pick --source astra.unreal --listing releases.json [--prerelease]
 
 ```json
 {"schema": "astra.gi-probe/1",
- "tool": {"version": "0.9.0", "source_tree_sha256": "<hex>"},
+ "tool": {"version": "0.9.1", "source_tree_sha256": "<hex>"},
  "subcommand": "compat", "verdict": "pass",
  "input": {}, "source": {}, "against": {"astra": {}, "launcher": {}},
  "steps": [{"step": 1, "check": "…", "status": "pass"}],
@@ -1020,6 +1020,23 @@ to = "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll"
   stays in (a file the plugin wrote) keeps `.astra-launcher-left.holds` naming the integration, so
   a later install of it takes the folder back and no other integration's can — the accessory
   packs' rule, one helper for both (`companion_root`). A link on the way is never acted through.
+
+## 0.9.1: three leftovers of 0.9.0
+
+- `shared-loader-changed` carries `loader` (`doorstop` or `red4ext`, from the file's recorded
+  `loader`). `doorstop` keeps today's words (the Doorstop proxy shared with another mod manager
+  cannot take this integration's launch options). `red4ext`: the RED4ext the player has changed
+  since the install, so the game was not started without its plugins: the loader beside the
+  program is no longer RED4ext's (or not for the program's architecture), or `RED4ext.dll` is
+  gone. `file` is unchanged.
+- Uninstall removes the folders a removed `${game_root}` file leaves empty, walking up and
+  stopping at the first folder that holds anything, at the program's folder, and at
+  `${game_root}` (never removed). Never through a link. A claimed folder keeps its own
+  leave/hold rule. The ledger does not record which folders existed before the install, so
+  "empty now" is the rule. `${game}` files' folders are left as 0.8.0 left them.
+- A claimed folder that exists in another letter case (case-sensitive file systems) is written
+  into: the plan and the ledger spell the on-disk folder, and no second folder of the package's
+  spelling appears. Windows and Wine see one folder: nothing changes there.
 
 ## Safety rules the code enforces
 
@@ -1266,7 +1283,7 @@ algorithm) and bakes it in:
 
 ```
 astra-game-launcher --version
-# astra-game-launcher 0.9.0 (source tree sha256 <hex>)
+# astra-game-launcher 0.9.1 (source tree sha256 <hex>)
 ```
 
 Astra's own release notes / About screen show the same hash for the commit it pinned. A GitHub
@@ -1276,7 +1293,7 @@ a hash you compute yourself. Recompute it from a clone of a tag with one line (r
 and `sha256sum`; `scripts/tree-hash.sh` is this same command, runnable against any directory):
 
 ```bash
-V=0.9.0 REPO=https://github.com/mihailinl/astra-game-launcher
+V=0.9.1 REPO=https://github.com/mihailinl/astra-game-launcher
 rm -rf /tmp/astra-gl-verify && mkdir -p /tmp/astra-gl-verify && \
 git clone --quiet --depth 1 --branch "v$V" "$REPO" /tmp/astra-gl-verify/src && \
 cd /tmp/astra-gl-verify/src && git archive "v$V" | tar -x -C /tmp/astra-gl-verify && \
