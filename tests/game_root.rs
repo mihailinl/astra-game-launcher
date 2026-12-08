@@ -565,3 +565,50 @@ fn the_exact_spelling_is_ours_beside_another_case() {
         "the player's folders untouched, no hold written into them"
     );
 }
+
+/// 0.9.1: our claimed folder found in another letter case (an empty one an older uninstall
+/// left) is written into, not copied beside in the package's spelling; the plan and the ledger
+/// spell the on-disk folder. (Case-insensitive file systems have one folder: nothing to see.)
+#[test]
+fn a_claimed_folder_in_another_case_is_written_into() {
+    let w = World::new();
+    fs::create_dir_all(w.root().join("bin/x64/Someone.Mod/content")).unwrap();
+    if w.root().join("bin/x64/someone.mod").exists() {
+        return;
+    }
+    let pkg = open(&package(
+        "someone.mod",
+        "1.0.0",
+        &[("m.txt", "${game}/someone.mod/m.txt", MOD)],
+    ))
+    .unwrap();
+    let plan = plan_install_in(
+        &pkg,
+        &w.target(),
+        &w.profile(),
+        &astra_game_launcher::EngineSet::empty(),
+        Provenance::Community,
+        None,
+    )
+    .unwrap();
+    assert_eq!(plan.game_files[0].rel_path, "Someone.Mod/m.txt");
+    install(
+        &pkg,
+        &plan,
+        &w.target(),
+        ACCEPT,
+        &astra_game_launcher::Ctx::silent(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(w.root().join("bin/x64/Someone.Mod/m.txt")).unwrap(),
+        MOD
+    );
+    assert!(!w.root().join("bin/x64/someone.mod").exists());
+    assert_eq!(
+        ledger_json(&w.profile())["game_files"][0]["rel"],
+        "Someone.Mod/m.txt"
+    );
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert!(!w.root().join("bin/x64/someone.mod").exists());
+}

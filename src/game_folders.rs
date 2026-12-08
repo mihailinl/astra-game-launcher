@@ -299,3 +299,37 @@ pub(crate) fn remove_emptied_parents(dirs: &GameDirs, ledger: &Ledger, removed: 
         }
     }
 }
+
+/// Planning, once [`check`] has passed: a claimed folder found on disk in another letter case
+/// (a case-sensitive file system) is this integration's to write into, so the recorded
+/// spelling of every game file below it is the on-disk one — the install then places the files
+/// there rather than in a second folder of the package's spelling. A folder in the package's own
+/// spelling, absent, or on a file system that sees one folder is left as it is.
+pub(crate) fn respell(dirs: &GameDirs, folders: &[Vec<String>], rels: &mut [String]) {
+    for folder in folders {
+        let Ok(Some(dir)) = on_disk(dirs, folder) else {
+            continue;
+        };
+        let (Some(real), Some(last)) = (
+            dir.file_name().map(|n| n.to_string_lossy().into_owned()),
+            folder.last(),
+        ) else {
+            continue;
+        };
+        if real == *last {
+            continue;
+        }
+        for rel in rels.iter_mut() {
+            let mut comps: Vec<&str> = rel.split('/').collect();
+            if comps.len() > folder.len()
+                && folder
+                    .iter()
+                    .zip(&comps)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            {
+                comps[folder.len() - 1] = &real;
+                *rel = comps.join("/");
+            }
+        }
+    }
+}

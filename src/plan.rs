@@ -1496,6 +1496,12 @@ pub(crate) fn plan_install_with(
         game_folders::community_id(how.provenance, &m.integration.id),
     );
     game_folders::check(&dirs, &folders, here.or(after), &m.integration.id)?;
+    // Ours in another letter case on disk: the files go into THAT folder (Linux).
+    let mut spelled: Vec<String> = game_files.iter().map(|g| g.rel_path.clone()).collect();
+    game_folders::respell(&dirs, &folders, &mut spelled);
+    for (g, rel) in game_files.iter_mut().zip(spelled) {
+        g.rel_path = rel;
+    }
 
     // A Doorstop we add reads the `doorstop_config.ini` beside it whenever the game starts
     // without our options. Only Windows and Proton load a proxy at all.
