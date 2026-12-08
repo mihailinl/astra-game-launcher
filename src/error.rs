@@ -58,6 +58,10 @@ pub mod codes {
     /// The game's platform is not in the manifest's `platforms`, or cannot be launched.
     pub const PLATFORM_UNSUPPORTED: &str = "platform-unsupported";
     // Install state.
+    /// A path leaves its root, or a link or a file stands on the way (`path`, `reason`). One
+    /// reason has words of its own: `accessories-folder-is-a-link` — the companion's
+    /// `<user root>/accessories` is a link or a junction, which the engine follows and the
+    /// launcher never writes through (with `detail`).
     pub const PATH_ESCAPES: &str = "path-escapes";
     pub const NOT_INSTALLED: &str = "not-installed";
     pub const GAME_RUNNING: &str = "game-running";
@@ -270,6 +274,22 @@ pub mod codes {
     /// `animpack-toml-case` (with `names`), `unreadable`, `uid` (with `uid`, and `want` or
     /// `detail`), `uid-twice`; `key` or `file`).
     pub const PACK_INBOX_INVALID: &str = "pack-inbox-invalid";
+    // `${astra_accessories}`: the integration's accessory packs, placed where the desktop
+    // companion reads them (`crate::accessories`).
+    /// The plan has nowhere to put them (`reason` = `no-user-root`: the caller named no companion
+    /// user root, with `packs`; `not-a-directory`, with `path`). Never a guessed folder.
+    pub const ACCESSORIES_UNAVAILABLE: &str = "accessories-unavailable";
+    /// A file it would place is not part of a pack the companion reads, when the manifest is
+    /// parsed or the package opened (`reason` = `no-pack`, `pack-id`, `dot-led`, `stray-file`
+    /// (with `name`), `too-large` (with `size`, `limit`), `not-content-typed` (the release's entry
+    /// is not itself a glTF binary of the destination's extension), `no-accessories-toml`,
+    /// `toml-unreadable` (with `detail`), `schema`, `items`, `item-file` (with `item`, `name`),
+    /// `file-missing` (with `missing`: a file an item names that the pack does not place),
+    /// `unnamed` (a model no item names); with `pack`, and `file` (the release's entry) or `key`).
+    pub const ACCESSORY_PACK_INVALID: &str = "accessory-pack-invalid";
+    /// The pack's folder exists and is not this integration's (the person's own pack, a Studio
+    /// import, another integration's): never written into (`pack`).
+    pub const ACCESSORY_PACK_TAKEN: &str = "accessory-pack-taken";
     // Other.
     pub const MISSING_VARIABLE: &str = "missing-variable";
     /// A variable's value holds a character it may not carry (a newline into an INI, a NUL).
@@ -373,6 +393,9 @@ pub mod codes {
         BUNDLE_FILE_DIGEST,
         PACK_INBOX_UNAVAILABLE,
         PACK_INBOX_INVALID,
+        ACCESSORIES_UNAVAILABLE,
+        ACCESSORY_PACK_INVALID,
+        ACCESSORY_PACK_TAKEN,
         MISSING_VARIABLE,
         INVALID_VARIABLE,
         CANCELLED,
@@ -611,6 +634,15 @@ impl LauncherError {
             }
             codes::PACK_INBOX_INVALID => {
                 "a file the integration hands the desktop companion is not an animation pack it can read"
+            }
+            codes::ACCESSORIES_UNAVAILABLE => {
+                "the integration brings things for the desktop companion to wear, and no companion folder was given to put them in"
+            }
+            codes::ACCESSORY_PACK_INVALID => {
+                "the integration brings things for the desktop companion to wear that the companion cannot read"
+            }
+            codes::ACCESSORY_PACK_TAKEN => {
+                "the integration's accessory pack would go into a companion folder that is someone else's"
             }
             codes::MISSING_VARIABLE => "a variable the integration needs was not given",
             codes::INVALID_VARIABLE => "a variable's value holds a forbidden character",

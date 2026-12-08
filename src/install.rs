@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::accessories::{self, AccessoriesReport};
 use crate::ctx::Ctx;
 use crate::digest::sha256_hex;
 use crate::engines::EngineSet;
@@ -24,7 +25,7 @@ use crate::ledger::{
     ProfileLock, ProtonRecord,
 };
 use crate::manifest::IntegrationInfo;
-use crate::pack_inbox::{self, PackInboxPlan, PackInboxReport};
+use crate::pack_inbox::{self, PackInboxReport};
 use crate::package::GiPackage;
 use crate::paths::{
     BACKUP_DIR, FileState, LOCK_FILE, canonical_dir, checked_rel, existing_target, file_state,
@@ -90,6 +91,12 @@ pub struct UninstallReport {
     /// integration. Absent when the install handed it none, and before 0.5.0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_inbox: Option<PackInboxReport>,
+    /// What was done to the accessory packs the install placed (`${astra_accessories}`): our
+    /// files removed, changed ones kept, packs left for another profile's install of the same
+    /// integration, emptied folders removed. Absent when the install placed none, and before
+    /// 0.8.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessories: Option<AccessoriesReport>,
 }
 
 /// [`UninstallReport::kept_reasons`]: the folder of a file we added gained, since, a name that
@@ -114,7 +121,7 @@ fn backup_rel(rel: &str) -> String {
 /// Installs `plan`. The plan must be what [`crate::plan_install_in`] (or
 /// [`crate::plan_install_with_user_pack_root`]) returns for this package, game and profile right
 /// now — planned again here with the plan's own provenance, the companion's user root it names
-/// ([`InstallPlan::pack_inbox`]), and with the engine descriptor it pinned alone
+/// ([`InstallPlan::pack_inbox`], [`InstallPlan::accessories`]), and with the engine descriptor it pinned alone
 /// ([`InstallPlan::engine_descriptor`], parsed again and its digest checked), so no plan is
 /// installed against another descriptor than the one it was made with. A changed game folder,
 /// profile or descriptor gives `plan-stale`. [`install_in`] with no anti-cheat markers.
@@ -168,7 +175,7 @@ pub fn install_in(
         engines: &engines,
         provenance: plan.provenance,
         engine_pick: pick.as_ref(),
-        user_pack_root: plan.pack_inbox.as_ref().map(|p| p.user_root.as_path()),
+        user_pack_root: plan.user_pack_root(),
     };
     let fresh = plan_install_with(pkg, game, &plan.profile_dir, how, None)?;
     if fresh != *plan {
@@ -198,22 +205,19 @@ pub fn install_in(
             &[]
         };
         // A pack this plan hands the companion again is no tombstone (the engine replaces it by
-        // its version, and a tombstone would take it off whoever wears it).
-        uninstall_ledger(
-            &profile,
-            game,
-            old_root,
-            old,
-            readd,
-            plan.pack_inbox.as_ref(),
-        )?;
-        if old.pack_inbox.is_some() && plan.pack_inbox.is_some() {
+        // its version, and a tombstone would take it off whoever wears it); an accessory pack it
+        // places again is left as it is until this install's files are in place (`prune`).
+        uninstall_ledger(&profile, game, old_root, old, readd, Some(plan))?;
+        if (old.pack_inbox.is_some() && plan.pack_inbox.is_some())
+            || (old.accessories.is_some() && plan.accessories.is_some())
+        {
             handed_over = Some(old);
         }
     }
 
     // From the old install's undoing to this one's ledger: a refusal here leaves neither ledger,
-    // so the tombstones held back for the hand-over are written now, or nothing ever would.
+    // so the tombstones held back for the hand-over are written now, and the accessory files
+    // kept for it removed, or nothing ever would.
     let written = (|| -> Result<Ledger> {
         if old.is_some() {
             ctx.check()?;
@@ -235,17 +239,30 @@ pub fn install_in(
     let mut ledger = written.inspect_err(|_| {
         if let Some(old) = handed_over {
             let _ = pack_inbox::undo(&profile, old, None);
+            let _ = accessories::undo(&profile, old, None);
         }
     })?;
 
     match place(pkg, plan, &profile, &game_root, ctx) {
         Ok(()) => {
+            // The replaced install's accessory files this one no longer ships: only now, when
+            // this install's `accessories.toml` (written last) names none of them. Best effort: a
+            // stale model left behind is one no item names, which the engine never loads.
+            if let (Some(old), Some(packs)) = (handed_over, &plan.accessories) {
+                let _ = accessories::prune(&profile, old, packs);
+            }
             ledger.state = LedgerState::Installed;
             ledger::write(&profile, &ledger)?;
             Ok(ledger)
         }
         Err(e) => {
             let _ = uninstall_ledger(&profile, game, &game_root, &ledger, &[], None);
+            // An accessory file the update would have written again and had not yet still has
+            // the replaced install's digest: that install's record removes it, and the folder
+            // with it, as this install's own rollback cannot.
+            if let Some(old) = handed_over {
+                let _ = accessories::undo(&profile, old, None);
+            }
             Err(e)
         }
     }
@@ -306,6 +323,7 @@ fn new_ledger(
         descriptor_sha256: plan.engine_descriptor.as_ref().map(|d| d.sha256.clone()),
         proxy_folders,
         pack_inbox: plan.pack_inbox.as_ref().map(pack_inbox::ledger_of),
+        accessories: plan.accessories.as_ref().map(accessories::ledger_of),
     })
 }
 
@@ -333,6 +351,9 @@ fn place(
 
     if let Some(inbox) = &plan.pack_inbox {
         pack_inbox::place(pkg, inbox, profile, &mut ar, ctx)?;
+    }
+    if let Some(packs) = &plan.accessories {
+        accessories::place(pkg, packs, profile, &mut ar, ctx)?;
     }
 
     let total = pkg.game_files.len() as u64;
@@ -402,6 +423,7 @@ fn place(
 /// Undoes what a ledger records and removes the ledger: the game half ([`undo_game`]), then the
 /// profile's files, the packs it handed the desktop companion ([`crate::pack_inbox`]: a tombstone
 /// for each, but for one `again` — the plan of the update replacing it — hands over again), the
+/// accessory packs it placed ([`crate::accessories`]: but for the files `again` writes again), the
 /// backups and the ledger itself. A rollback passes no `readd`, and keeps a
 /// proxy exactly where an uninstall of the failed install would: an update carries the first
 /// install's baselines, so what arrived since that install and can carry another loader (a
@@ -413,7 +435,7 @@ pub(crate) fn uninstall_ledger(
     game_root: &Path,
     ledger: &Ledger,
     readd: &[GameFileAction],
-    again: Option<&PackInboxPlan>,
+    again: Option<&InstallPlan>,
 ) -> Result<UninstallReport> {
     let mut report = undo_game(profile, game, game_root, ledger, readd)?;
 
@@ -431,7 +453,10 @@ pub(crate) fn uninstall_ledger(
         }
     }
 
-    report.pack_inbox = pack_inbox::undo(profile, ledger, again)?;
+    report.pack_inbox =
+        pack_inbox::undo(profile, ledger, again.and_then(|a| a.pack_inbox.as_ref()))?;
+    report.accessories =
+        accessories::undo(profile, ledger, again.and_then(|a| a.accessories.as_ref()))?;
 
     remove_tree_no_follow(&profile.join(BACKUP_DIR))?;
     ledger::remove(profile)?;
@@ -485,6 +510,7 @@ fn undo_game(
         kept_reasons: BTreeMap::new(),
         warnings: Vec::new(),
         pack_inbox: None,
+        accessories: None,
     };
     let readded = |rel: &str| {
         readd

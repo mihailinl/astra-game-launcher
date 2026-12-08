@@ -58,7 +58,9 @@ NOTES
   `plan`/`install --user-pack-root <dir>` names the desktop companion's user root (Astra's
   <config>/companion/pack, the engine's ASTRA_USER_PACK): an integration that brings its own
   animation packs (`${astra_pack_inbox}`) puts them in <dir>/inbox/packs/<id>/, and is refused
-  (`pack-inbox-unavailable`) without it. Uninstall writes the packs' tombstones there.
+  (`pack-inbox-unavailable`) without it. Uninstall writes the packs' tombstones there. Its
+  accessory packs (`${astra_accessories}`) go to <dir>/accessories/<pack>/ (refused,
+  `accessories-unavailable`, without it); uninstall removes them again.
   `launch --dry-run` prepares everything (INI keys, the Proton overrides, which uninstall
   reverts) and prints the command without starting it.
   `mods` lists the player's own mods for the game (r2modman, Thunderstore Mod Manager, Gale, a
@@ -374,6 +376,18 @@ fn plan_text(p: &InstallPlan) -> String {
             let _ = writeln!(s, "  {:<18} {}  uid {}", "pack", f.name, f.uid);
         }
     }
+    if let Some(acc) = &p.accessories {
+        for pack in &acc.packs {
+            let _ = writeln!(
+                s,
+                "for the desktop companion to wear, in {}:",
+                pack.dir.display()
+            );
+            for f in &pack.files {
+                let _ = writeln!(s, "  {:<18} {}", "accessory", f.rel);
+            }
+        }
+    }
     let _ = writeln!(
         s,
         "launch args: {}",
@@ -590,6 +604,20 @@ fn run(argv: &[String]) -> Result<Output, LauncherError> {
                     p.held,
                     p.removed,
                     p.skipped
+                        .as_deref()
+                        .map(|w| format!(" (skipped: {w})"))
+                        .unwrap_or_default()
+                );
+            }
+            if let Some(a) = &r.accessories {
+                let _ = writeln!(
+                    text,
+                    "companion accessories: removed {:?}, kept (changed since) {:?}, held for another install {:?}, folders removed {:?}{}",
+                    a.removed,
+                    a.kept,
+                    a.held,
+                    a.packs_removed,
+                    a.skipped
                         .as_deref()
                         .map(|w| format!(" (skipped: {w})"))
                         .unwrap_or_default()

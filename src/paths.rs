@@ -47,6 +47,9 @@ pub(crate) enum Root {
     /// `${astra_pack_inbox}`: the companion's inbox for this integration's own animation packs,
     /// a `[[files]]` destination only ([`crate::pack_inbox`]).
     PackInbox,
+    /// `${astra_accessories}`: the companion's accessory packs, `<user root>/accessories/`, a
+    /// `[[files]]` destination only ([`crate::accessories`]).
+    Accessories,
 }
 
 /// A destination inside one of the roots.
@@ -69,8 +72,8 @@ pub(crate) fn first_placeholder_name(s: &str) -> String {
     after.split('}').next().unwrap_or("").to_owned()
 }
 
-/// Reads `${profile}/a/b`, `${game}/a/b` or `${astra_pack_inbox}/a`. Every caller holds the root
-/// to the one its key allows.
+/// Reads `${profile}/a/b`, `${game}/a/b`, `${astra_pack_inbox}/a` or `${astra_accessories}/a/b`.
+/// Every caller holds the root to the one its key allows.
 pub(crate) fn parse_jailed(s: &str) -> Result<JailPath> {
     let (root, rest) = if let Some(r) = s.strip_prefix("${profile}") {
         (Root::Profile, r)
@@ -78,6 +81,8 @@ pub(crate) fn parse_jailed(s: &str) -> Result<JailPath> {
         (Root::Game, r)
     } else if let Some(r) = s.strip_prefix(crate::pack_inbox::DESTINATION) {
         (Root::PackInbox, r)
+    } else if let Some(r) = s.strip_prefix(crate::accessories::DESTINATION) {
+        (Root::Accessories, r)
     } else if s.starts_with("${") {
         return Err(
             LauncherError::new(codes::UNKNOWN_PLACEHOLDER).with("name", first_placeholder_name(s))
@@ -691,6 +696,50 @@ mod tests {
             parse_jailed("${astra_pack_inbox}/${game}/x")
                 .unwrap_err()
                 .code,
+            codes::UNKNOWN_PLACEHOLDER
+        );
+    }
+
+    /// `${astra_accessories}` is a fourth root with the same lexical jail; only `[[files]] to` may
+    /// name it (`crate::accessories::check_rule`).
+    #[test]
+    fn the_accessories_are_a_root_with_the_same_jail() {
+        let p = parse_jailed("${astra_accessories}/mc/boots/iron_boot.glb").unwrap();
+        assert_eq!(
+            (p.root, p.rel, p.is_dir),
+            (
+                Root::Accessories,
+                vec![
+                    "mc".to_owned(),
+                    "boots".to_owned(),
+                    "iron_boot.glb".to_owned()
+                ],
+                false
+            )
+        );
+        let d = parse_jailed("${astra_accessories}/mc/").unwrap();
+        assert_eq!(
+            (d.root, d.rel.len(), d.is_dir),
+            (Root::Accessories, 1, true)
+        );
+        for bad in [
+            "${astra_accessories}/../mc/",
+            "${astra_accessories}/mc/../../x.glb",
+            "${astra_accessories}mc/",
+            "${astra_accessories}/C:mc/",
+            "${astra_accessories}/mc\\..\\x.glb",
+            "${astra_accessories}/mc/CON.glb",
+            "${astra_accessories}//mc/",
+        ] {
+            assert_eq!(
+                parse_jailed(bad).unwrap_err().code,
+                codes::PATH_ESCAPES,
+                "{bad}"
+            );
+        }
+        // A longer name is another placeholder, never this root.
+        assert_eq!(
+            parse_jailed("${astra_accessories_x}/mc/").unwrap_err().code,
             codes::UNKNOWN_PLACEHOLDER
         );
     }

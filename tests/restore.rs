@@ -608,11 +608,9 @@ fn the_restored_ledger_is_schema_4_and_older_launchers_refuse_it() {
     restore_game_files(&w.profile(), &w.target()).unwrap();
     let v = w.ledger_json();
     assert_eq!(v["schema"], 4);
-    assert_eq!(
-        astra_game_launcher::LEDGER_SCHEMA,
-        5,
-        "schema 5: a ledger that handed the companion packs (tests/pack_inbox.rs)"
-    );
+    // Schema 5 and 6 are ledgers that handed the companion packs (tests/pack_inbox.rs) and placed
+    // accessory packs (tests/accessories.rs): a restore without either is still 4.
+    const { assert!(astra_game_launcher::LEDGER_SCHEMA >= 5) };
     assert_eq!(v["state"], "restored");
     assert_eq!(v["game_files"], serde_json::json!([]));
     for absent in ["proton", "loader_baseline", "proxy_folders"] {

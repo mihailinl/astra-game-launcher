@@ -19,7 +19,9 @@
 //! manifest names beside the exe, each one pinned by its digest and backed up when it replaces
 //! a game file.
 
+mod accessories;
 pub mod anti_cheat_services;
+mod companion_root;
 pub mod content;
 mod ctx;
 mod detect;
@@ -51,6 +53,10 @@ mod steam_userconfig;
 mod wine;
 mod zip_consistency;
 
+pub use accessories::{
+    AccessoriesPlan, AccessoriesReport, AccessoryFile, AccessoryPackPlan, LedgerAccessories,
+    LedgerAccessoryPack,
+};
 pub use content::{ContentKind, ContentPart};
 pub use ctx::{Ctx, Progress};
 pub use detect::{
@@ -106,7 +112,8 @@ pub use pack_inbox::{
     LedgerPackFile, LedgerPackInbox, PackInboxFile, PackInboxPlan, PackInboxReport,
 };
 pub use package::{
-    GiPackage, Limits, PackageSummary, PlacedFile, SummaryConfigWrite, SummaryGameFile, SummaryPack,
+    GiPackage, Limits, PackageSummary, PlacedFile, SummaryAccessoryPack, SummaryConfigWrite,
+    SummaryGameFile, SummaryPack,
 };
 pub use plan::{
     Accept, FormerFile, GameAction, GameFileAction, HIJACK_NAMES, InstallPlan, PinnedDescriptor,

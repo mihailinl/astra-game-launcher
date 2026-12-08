@@ -76,6 +76,8 @@ pub struct GiPackage {
     pub(crate) game_files: Vec<PackFile>,
     /// `${astra_pack_inbox}`'s packs, each with its uid ([`crate::pack_inbox`]).
     pub(crate) inbox_files: Vec<crate::pack_inbox::InboxPack>,
+    /// `${astra_accessories}`'s packs, each checked whole ([`crate::accessories`]).
+    pub(crate) accessory_packs: Vec<crate::accessories::AccessoryPack>,
     /// Every file of the zip, folders left out: (index, name, size), in the zip's order.
     entries: Vec<(usize, String, u64)>,
 }
@@ -143,6 +145,18 @@ pub struct PackageSummary {
     /// Absent when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pack_inbox: Vec<SummaryPack>,
+    /// The accessory packs it places where the desktop companion reads them
+    /// (`${astra_accessories}`), in the manifest's order. Absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accessories: Vec<SummaryAccessoryPack>,
+}
+
+/// One accessory pack a package places.
+#[derive(Debug, Clone, Serialize)]
+pub struct SummaryAccessoryPack {
+    pub pack: String,
+    /// Below the pack's folder, in the order they are written (`accessories.toml` last).
+    pub files: Vec<String>,
 }
 
 /// One pack a package hands the desktop companion.
@@ -271,14 +285,16 @@ impl GiPackage {
         };
 
         let mut profile_files: Vec<PackFile> = Vec::new();
-        // `${astra_pack_inbox}`'s: the companion's, never the profile's.
+        // `${astra_pack_inbox}`'s and `${astra_accessories}`'s: the companion's, never the
+        // profile's.
         let mut inbox: Vec<PackFile> = Vec::new();
+        let mut accessories: Vec<PackFile> = Vec::new();
         for (n, rule) in manifest.files.iter().enumerate() {
             let dest = parse_jailed(&rule.to)?;
-            let into = if dest.root == Root::PackInbox {
-                &mut inbox
-            } else {
-                &mut profile_files
+            let into = match dest.root {
+                Root::PackInbox => &mut inbox,
+                Root::Accessories => &mut accessories,
+                Root::Profile | Root::Game => &mut profile_files,
             };
             let before = into.len();
             match from_pattern(&rule.from, &format!("files[{n}].from"))? {
@@ -357,7 +373,7 @@ impl GiPackage {
             }
         }
 
-        for set in [&profile_files, &game_files, &inbox] {
+        for set in [&profile_files, &game_files, &inbox, &accessories] {
             let mut dests: HashSet<String> = HashSet::new();
             for f in set {
                 if !dests.insert(f.rel_string().to_lowercase()) {
@@ -396,6 +412,10 @@ impl GiPackage {
                 tombstone,
             });
         }
+        // Each accessory pack read whole: its files, and what its `accessories.toml` names.
+        let accessory_packs = crate::accessories::read_packs(accessories, |f| {
+            read_entry(&mut ar, f.index, &f.entry, f.size)
+        })?;
         for (n, f) in game_files.iter().enumerate() {
             if let Some(pinned) = &manifest.game_files[n].sha256
                 && normalize_hex(pinned).as_deref() != Some(f.sha256.as_str())
@@ -415,6 +435,7 @@ impl GiPackage {
             profile_files,
             game_files,
             inbox_files,
+            accessory_packs,
             entries: files,
         })
     }
@@ -434,8 +455,9 @@ impl GiPackage {
     }
 
     /// Every file an install of this package places: the `[[files]]` into the profile, the packs
-    /// it hands the desktop companion (`${astra_pack_inbox}/…`), then the `[[game_files]]` beside
-    /// the exe, each with the digest read at [`GiPackage::open`].
+    /// it hands the desktop companion (`${astra_pack_inbox}/…`), its accessory packs
+    /// (`${astra_accessories}/<pack>/…`, each pack's `accessories.toml` after its models), then the
+    /// `[[game_files]]` beside the exe, each with the digest read at [`GiPackage::open`].
     pub fn placed_files(&self) -> Vec<PlacedFile> {
         let place = |root: &str, f: &PackFile| PlacedFile {
             dest: format!("${{{root}}}/{}", f.rel_string()),
@@ -450,6 +472,12 @@ impl GiPackage {
                 self.inbox_files
                     .iter()
                     .map(|p| place(crate::pack_inbox::VARIABLE, &p.file)),
+            )
+            .chain(
+                self.accessory_packs
+                    .iter()
+                    .flat_map(|p| &p.files)
+                    .map(|f| place(crate::accessories::VARIABLE, f)),
             )
             .chain(self.game_files.iter().map(|f| place("game", f)))
             .collect()
@@ -494,6 +522,14 @@ impl GiPackage {
                     name: p.name().to_owned(),
                     sha256: p.file.sha256.clone(),
                     uid: p.uid.clone(),
+                })
+                .collect(),
+            accessories: self
+                .accessory_packs
+                .iter()
+                .map(|p| SummaryAccessoryPack {
+                    pack: p.pack.clone(),
+                    files: p.files.iter().map(|f| f.rel[1..].join("/")).collect(),
                 })
                 .collect(),
         }
