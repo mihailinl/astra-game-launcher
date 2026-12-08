@@ -919,7 +919,13 @@ to = "${astra_accessories}/mc/"
   (`.astra-launcher-<key>.holds`, which the companion never reads). An uninstall leaves a pack
   another profile's live install holds; the last one removes every file that still has our digest
   (one the person changed stays), then the folder once it is empty
-  (`UninstallReport::accessories`: `removed`, `kept`, `held`, `packs_removed`, `skipped`).
+  (`UninstallReport::accessories`: `removed`, `kept`, `held`, `packs_removed`, `skipped`). A
+  folder something stays in keeps a hold that names the integration
+  (`.astra-launcher-left.holds`), so a later install of it takes the folder back. An update
+  removes a model it no longer ships only after its own `accessories.toml` is in place.
+- The pack folder is claimed by creating it, so two integrations installing one pack id at once
+  never both write into it. An `accessories` folder that is itself a link or a junction is refused
+  (`path-escapes{reason=accessories-folder-is-a-link}`).
 - Every launcher before 0.8.0 refuses the placeholder (`unknown-placeholder`): launcher 0.7.1 is
   Astra 0.2.8's, so a release that uses it needs `min_astra` 0.2.9, and `gi-probe compat` says so.
 
