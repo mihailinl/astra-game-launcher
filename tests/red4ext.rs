@@ -254,7 +254,11 @@ fn play_needs_their_red4ext_still_there() {
         let e = w.play().unwrap_err();
         assert_eq!(
             (e.code, e.param("file"), e.param("loader")),
-            (codes::SHARED_LOADER_CHANGED, Some("winmm.dll"), Some("red4ext")),
+            (
+                codes::SHARED_LOADER_CHANGED,
+                Some("winmm.dll"),
+                Some("red4ext")
+            ),
             "{rel}"
         );
         assert!(e.to_string().contains("RED4ext"), "{rel}");

@@ -103,6 +103,7 @@ const WRITES: &[&str] = &[
     "companion_root::take_back(",
     "paths::make_folders(",
     "game_folders::remove_empty(",
+    "game_folders::remove_emptied_parents(",
     "game_folders::take_back_all(",
     "companion_root::write_hold(",
     "companion_root::write_hold_named(",
