@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::accessories::LedgerAccessories;
 use crate::error::{LauncherError, Result, codes};
 use crate::manifest::IntegrationInfo;
 use crate::pack_inbox::LedgerPackInbox;
@@ -24,12 +25,14 @@ use crate::plan::{GameAction, Provenance};
 /// `restored` one, which an older launcher must not take for an install it could play or
 /// uninstall by its game files, or 5 for one that handed the desktop companion packs
 /// (`pack_inbox`), which an older launcher would uninstall without the tombstones that take them
-/// out of the companion again. [`read`] judges the schema before the shape, so from this
-/// launcher on a newer ledger is `schema-too-new` rather than a parse failure (launchers 0.3.1
-/// and 0.4.1 already do: both refuse a schema-4 or 5 ledger so); a launcher from before schema 3
-/// parsed the shape first and fails on a schema-3 ledger with an `io` error naming the unknown
-/// action.
-pub const LEDGER_SCHEMA: u32 = 5;
+/// out of the companion again, or 6 for one that placed accessory packs (`accessories`), which
+/// an older launcher would uninstall leaving the pack on her and its folder held by nobody — so
+/// that no later install could ever take it back (`accessory-pack-taken`). [`read`] judges the
+/// schema before the shape, so from this launcher on a newer ledger is `schema-too-new` rather
+/// than a parse failure (launchers 0.3.1 and 0.4.1 already do: both refuse a schema-4, 5 or 6
+/// ledger so); a launcher from before schema 3 parsed the shape first and fails on a schema-3
+/// ledger with an `io` error naming the unknown action.
+pub const LEDGER_SCHEMA: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -42,7 +45,8 @@ pub enum LedgerState {
     /// keeps (the player's file, while the profile lasts); Play refused (`needs-reinstall`,
     /// `reason` = `restored`), uninstall undoes what is left and removes the profile's files, and
     /// installing over it is a fresh install. Always written as schema 4, or 5 when it still
-    /// records packs handed to the desktop companion (`pack_inbox`, which a restore keeps).
+    /// records packs handed to the desktop companion (`pack_inbox`, which a restore keeps), or 6
+    /// when it still records accessory packs (`accessories`, kept the same way).
     Restored,
 }
 
@@ -176,6 +180,11 @@ pub struct Ledger {
     /// with them is schema 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_inbox: Option<LedgerPackInbox>,
+    /// The accessory packs this integration placed where the desktop companion reads them
+    /// (`${astra_accessories}`, [`crate::accessories`]) and the user root they went below: never
+    /// among `files`. Absent when there are none; a ledger with them is schema 6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessories: Option<LedgerAccessories>,
 }
 
 /// `proton` is an object when there is one record (every ledger written before several overrides
@@ -242,7 +251,9 @@ pub(crate) fn read(profile: &Path) -> Result<Option<Ledger>> {
 
 /// The schema a ledger is written as: the lowest that can carry it.
 fn schema_for(ledger: &Ledger) -> u32 {
-    if ledger.pack_inbox.is_some() {
+    if ledger.accessories.is_some() {
+        6
+    } else if ledger.pack_inbox.is_some() {
         5
     } else if ledger.state == LedgerState::Restored {
         4

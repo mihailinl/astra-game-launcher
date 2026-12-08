@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::accessories::AccessoriesPlan;
 use crate::detect::{anti_cheat_in_paths, anti_cheat_scan, engine_of_exe_with, is_walked_program};
 use crate::digest::sha256_hex;
 use crate::doorstop;
@@ -146,6 +147,21 @@ pub struct InstallPlan {
     /// places none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack_inbox: Option<PackInboxPlan>,
+    /// The accessory packs the integration places where the desktop companion reads them
+    /// (`${astra_accessories}`), below the same user root. Absent (and absent from the JSON) when
+    /// the package places none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessories: Option<AccessoriesPlan>,
+}
+
+impl InstallPlan {
+    /// The desktop companion's user root this plan was made with: install plans again with it.
+    pub(crate) fn user_pack_root(&self) -> Option<&Path> {
+        self.pack_inbox
+            .as_ref()
+            .map(|p| p.user_root.as_path())
+            .or_else(|| self.accessories.as_ref().map(|a| a.user_root.as_path()))
+    }
 }
 
 /// Who vouches for an integration — what its plan may do (plan B §3, "Overwrite a player's
@@ -226,7 +242,8 @@ pub(crate) struct Planning<'a> {
     pub(crate) engines: &'a EngineSet,
     pub(crate) provenance: Provenance,
     pub(crate) engine_pick: Option<&'a EngineCode>,
-    /// The desktop companion's user root (`ASTRA_USER_PACK`), for `${astra_pack_inbox}`.
+    /// The desktop companion's user root (`ASTRA_USER_PACK`), for `${astra_pack_inbox}` and
+    /// `${astra_accessories}`.
     pub(crate) user_pack_root: Option<&'a Path>,
 }
 
@@ -1220,7 +1237,9 @@ pub fn plan_install_in(
 /// `ASTRA_USER_PACK` the caller pairs with the companion's engine, the daemon's
 /// `CompanionLocation`) for a package that hands the companion its own animation packs
 /// (`${astra_pack_inbox}`, [`crate::pack_inbox`]): they go to
-/// `<user_pack_root>/inbox/packs/<integration id>/` ([`InstallPlan::pack_inbox`]).
+/// `<user_pack_root>/inbox/packs/<integration id>/` ([`InstallPlan::pack_inbox`]) — or that
+/// places accessory packs (`${astra_accessories}`, [`crate::accessories`]): they go to
+/// `<user_pack_root>/accessories/<pack>/` ([`InstallPlan::accessories`]).
 ///
 /// Such a package planned without one is `pack-inbox-unavailable{reason=no-user-root}`: the
 /// launcher never guesses where the companion keeps its data. The root must be an absolute local
@@ -1229,6 +1248,11 @@ pub fn plan_install_in(
 /// `parent`, judged by its text as Windows reads it on every machine; `pack-inbox-overlaps-game`;
 /// a link or a file on the way below it), `pack-inbox-unavailable{reason=not-a-directory}`. A
 /// package that places no pack plans exactly as [`plan_install_in`], whatever root is given.
+/// Accessory packs are refused the same way, with their own codes
+/// (`accessories-unavailable{reason=no-user-root|not-a-directory}`,
+/// `path-escapes{reason=accessories-overlap-game}`), and also
+/// `accessory-pack-taken{pack}`: the pack's folder exists and holds no hold of this integration
+/// (the person's own pack, a Studio import, another integration's).
 pub fn plan_install_with_user_pack_root(
     pkg: &GiPackage,
     game: &GameTarget,
@@ -1333,6 +1357,7 @@ pub(crate) fn plan_install_with(
     // The packs for the desktop companion, and where they go: a package that has some is planned
     // only with the companion's folder named.
     let pack_inbox = crate::pack_inbox::plan(pkg, how.user_pack_root, &game_dir)?;
+    let accessories = crate::accessories::plan(pkg, how.user_pack_root, &game_dir)?;
     let existing = if profile_resolved.is_dir() {
         ledger::read(&profile_resolved)?
     } else {
@@ -1496,6 +1521,7 @@ pub(crate) fn plan_install_with(
         provenance: how.provenance,
         engine_descriptor,
         pack_inbox,
+        accessories,
     })
 }
 

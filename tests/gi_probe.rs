@@ -1316,6 +1316,37 @@ fn compat_holds_a_pack_inbox_release_to_astra_0_2_8() {
     );
 }
 
+/// C2 for `${astra_accessories}` (`src/accessories.rs`, launcher 0.8.0): 0.3.1 refuses it as it
+/// refuses every placeholder it does not know, and so does 0.7.1, which Astra 0.2.8 pins — so the
+/// finding names 0.2.9, the first Astra whose launcher reads it, never 0.2.8.
+#[test]
+fn compat_holds_an_accessories_release_to_astra_0_2_9() {
+    let tmp = Tmp::new("compat-accessories");
+    let s = src("astra.unity");
+    let manifest = manifest_for(&s, "1.2.3")
+        + "\n[[files]]\nfrom = \"accessories/mc/**\"\nto = \"${astra_accessories}/mc/\"\n";
+    let mut entries = vec![
+        E::File("astra-gi.toml", manifest.as_bytes()),
+        E::File("astra-probe.dll", DLL),
+        E::File("accessories/mc/hat.glb", b"glTF\x02\x00\x00\x00 a hat"),
+        E::File(
+            "accessories/mc/accessories.toml",
+            b"schema = 1\n\n[[items]]\nid = \"hat\"\nfile = \"hat.glb\"\nbone = \"head\"\n",
+        ),
+    ];
+    entries.extend(PAYLOAD.iter().map(|p| E::File(p, b"payload")));
+    let zip = zip(&entries);
+    let z = put(&tmp, "r", s.asset, &zip);
+    let (exit, r) = probe(&["compat", "--zip", &z, "--source", s.id, "--tag", "v1.2.3"]);
+    assert_eq!(exit, 1, "{r:#}");
+    assert_eq!(first_failure(&r), (1, "needs-newer-astra".to_owned()));
+    let findings = r["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{r:#}");
+    assert_eq!(findings[0]["params"]["min_astra"], "0.2.9");
+    assert_eq!(findings[0]["params"]["placeholder"], "astra_accessories");
+    assert_eq!(findings[0]["params"]["refused"], "unknown-placeholder");
+}
+
 /// Step 1 asks this launcher too, for every refusal: a release 0.3.1 installs (it reads past
 /// every `[integration.*]` table) and this launcher refuses — the reserved
 /// `[[integration.uses]]`, a content kind it does not know — fails there with this launcher's

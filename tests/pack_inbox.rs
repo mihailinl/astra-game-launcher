@@ -1065,7 +1065,7 @@ fn launchers_before_it_refuse_the_manifest_and_the_ledger() {
         serde_json::from_slice(&fs::read(w.profile().join("astra-launcher-ledger.json")).unwrap())
             .unwrap();
     assert_eq!(v["schema"], 5);
-    assert_eq!(astra_game_launcher::LEDGER_SCHEMA, 5);
+    const { assert!(astra_game_launcher::LEDGER_SCHEMA >= 5) };
     let e = launcher_031::installed(&w.profile()).unwrap_err();
     assert_eq!(
         (e.code, e.param("schema")),

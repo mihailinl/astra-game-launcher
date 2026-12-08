@@ -713,8 +713,8 @@ gi-probe pick --source astra.unreal --listing releases.json [--prerelease]
      never reads it; a zip this launcher refuses for anything else (a reserved
      `[[integration.uses]]`, a content kind it does not know, a pack folder it refuses) fails
      with its refusal (`launcher` = its version), since 0.2.7 would install what the next Astra
-     then refuses to Play; `needs-newer-astra{min_astra}` (a `${astra_pack_inbox}` release) only
-     when this launcher opens the zip;
+     then refuses to Play; `needs-newer-astra{min_astra}` (a `${astra_pack_inbox}` or
+     `${astra_accessories}` release) only when this launcher opens the zip;
   2. 0.2.7's `check_manifest` passes for the source (`--source`, an `[integration] id` from
      `src/bin/gi-probe/compat-0.2.7.json`, which canary K4 holds equal to 0.2.7's `pins.rs`):
      its id and repository, a runner's `[target] engine` with no appid or a game's own appid,
@@ -824,7 +824,7 @@ gi-probe pick --source astra.unreal --listing releases.json [--prerelease]
 
 ```json
 {"schema": "astra.gi-probe/1",
- "tool": {"version": "0.7.1", "source_tree_sha256": "<hex>"},
+ "tool": {"version": "0.8.0", "source_tree_sha256": "<hex>"},
  "subcommand": "compat", "verdict": "pass",
  "input": {}, "source": {}, "against": {"astra": {}, "launcher": {}},
  "steps": [{"step": 1, "check": "…", "status": "pass"}],
@@ -840,9 +840,11 @@ allowed). **Exit 1**: findings. **Exit 2**: a wrong command line or an unreadabl
 report then carries `error: {code, detail}` instead, and nothing was concluded.
 
 A release that uses something this launcher reads and 0.3.1 refuses as it parses the manifest
-(`${astra_pack_inbox}`, below) fails `compat` at step 1 with `needs-newer-astra` and
-`params.min_astra` (`0.2.8`): it must not reach Astra 0.2.7's users, and its catalogue entry needs
-that `min_astra`.
+(`${astra_pack_inbox}`, `${astra_accessories}`, below) fails `compat` at step 1 with
+`needs-newer-astra` and `params.min_astra`: it must not reach the users of an older Astra, and its
+catalogue entry needs that `min_astra` (`0.2.8` for `${astra_pack_inbox}`; `0.2.9` for
+`${astra_accessories}`, which launcher 0.7.1, Astra 0.2.8's, refuses too — `compat` runs 0.3.1 only,
+which refuses every placeholder it does not know, and names the first Astra that reads it).
 
 ## A game integration's own animation packs (0.5.0)
 
@@ -879,6 +881,48 @@ to = "${astra_pack_inbox}/"
 - Launcher 0.3.1 (Astra 0.2.7) refuses the placeholder (`unknown-placeholder`): a release that
   uses it needs `min_astra` 0.2.8, and `gi-probe compat` says so.
 
+## A game integration's accessory packs (0.8.0)
+
+An integration may bring things a game puts ON the desktop companion by id — armour, a hat
+(astra-companion `docs/integration-packs.md` §1, §3): an accessory pack, placed under the
+`[[files]]` destination `${astra_accessories}`, which is `<user root>/accessories/`, the same user
+root as `${astra_pack_inbox}`'s (`--user-pack-root`). The engine reads
+`<user root>/accessories/<pack>/accessories.toml` directly: placing the folder is the install, and
+removing it is the uninstall. Without a root such a plan is `accessories-unavailable`.
+
+```toml
+[[files]]
+from = "accessories/mc/**"         # accessories.toml, iron_helmet.glb, boots/iron_boot.glb
+to = "${astra_accessories}/mc/"
+```
+
+- The destination is a pack folder, `${astra_accessories}/<pack>/` or
+  `${astra_accessories}/<pack>/<file>`, `<pack>` an id the companion reads (`[a-z0-9._-]`, 1–64,
+  not dot-led); several `[[files]]` entries may fill one pack, and a release may ship several packs.
+- A pack holds `accessories.toml` (at most 256 KiB; TOML with `schema = 1` or newer, and
+  `[[items]]` whose every `file` is a relative `.glb`/`.vrm` path placed in the same pack, spelled
+  exactly so) and the models those items name — `.glb` or `.vrm`, at most 16 MiB each, each read
+  from an entry of the release that is itself a glTF binary of that extension (declare it in
+  `[[integration.content]]`). Nothing else: a file no item names, a dot-led name, or a toml
+  anywhere but the pack's top is refused, `accessory-pack-invalid{pack, file, reason}`, when the
+  package is opened. Bones, offsets and the rest are the companion's to judge when it loads the
+  pack.
+- A pack folder that exists and is not this integration's (the person's own, a Studio import,
+  another integration's) is never written into: `accessory-pack-taken{pack}`, at plan. An update
+  of the same integration replaces its own files, and removes one it no longer ships while it
+  still has our digest.
+- The models are written first and `accessories.toml` last, each through a dot-led temporary file
+  and a rename, so the companion never reads a toml naming a model not there yet. The ledger
+  records the packs apart from the profile's files (`accessories`; a ledger with packs is schema
+  6, which every older launcher refuses rather than uninstall leaving them on her).
+- A runner installed into two games shares one pack folder: each profile leaves a hold there
+  (`.astra-launcher-<key>.holds`, which the companion never reads). An uninstall leaves a pack
+  another profile's live install holds; the last one removes every file that still has our digest
+  (one the person changed stays), then the folder once it is empty
+  (`UninstallReport::accessories`: `removed`, `kept`, `held`, `packs_removed`, `skipped`).
+- Every launcher before 0.8.0 refuses the placeholder (`unknown-placeholder`): launcher 0.7.1 is
+  Astra 0.2.8's, so a release that uses it needs `min_astra` 0.2.9, and `gi-probe compat` says so.
+
 ## Safety rules the code enforces
 
 - **Verified input.** A zip is used only when its SHA-256 matches the one the caller expects.
@@ -905,9 +949,10 @@ to = "${astra_pack_inbox}/"
   `[[game_files]]`, `[launch]`, `[[config_writes]]`, or a new top-level section) is refused, so a
   newer feature is never silently ignored. A newer schema is refused with its own code.
 - **The path jail.** Files go only to `${profile}/…` and `${game}/…` (the exe's folder), and an
-  integration's own animation packs to `${astra_pack_inbox}/` (the companion's inbox, below a
-  user root the caller names: absolute, local, judged by its text as Windows reads it on every
-  machine, never overlapping the game),
+  integration's own animation packs to `${astra_pack_inbox}/` (the companion's inbox) and its
+  accessory packs to `${astra_accessories}/<pack>/`, both below a user root the caller names
+  (absolute, local, judged by its text as Windows reads it on every machine, never overlapping
+  the game),
   relative, with no `..`, no drive or stream colon and no Windows device name. The jail is checked
   again on disk: parent folders are created one by one, a link anywhere on the way is refused,
   and the resolved folder must still be inside the root. Every write is a temporary file plus a
@@ -1122,7 +1167,7 @@ algorithm) and bakes it in:
 
 ```
 astra-game-launcher --version
-# astra-game-launcher 0.7.1 (source tree sha256 <hex>)
+# astra-game-launcher 0.8.0 (source tree sha256 <hex>)
 ```
 
 Astra's own release notes / About screen show the same hash for the commit it pinned. A GitHub
@@ -1132,7 +1177,7 @@ a hash you compute yourself. Recompute it from a clone of a tag with one line (r
 and `sha256sum`; `scripts/tree-hash.sh` is this same command, runnable against any directory):
 
 ```bash
-V=0.7.1 REPO=https://github.com/mihailinl/astra-game-launcher
+V=0.8.0 REPO=https://github.com/mihailinl/astra-game-launcher
 rm -rf /tmp/astra-gl-verify && mkdir -p /tmp/astra-gl-verify && \
 git clone --quiet --depth 1 --branch "v$V" "$REPO" /tmp/astra-gl-verify/src && \
 cd /tmp/astra-gl-verify/src && git archive "v$V" | tar -x -C /tmp/astra-gl-verify && \

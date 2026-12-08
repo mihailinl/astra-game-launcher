@@ -43,7 +43,10 @@
 //! `${astra_pack_inbox}` (the integration's own animation packs, handed to the desktop companion;
 //! [`crate::pack_inbox`]), which 0.3.1 refuses as `unknown-placeholder`. A release that uses it
 //! needs `min_astra` 0.2.8, and `gi-probe compat` says so. It is a destination only: anywhere a
-//! caller's variable may stand it is `unknown-placeholder` here too.
+//! caller's variable may stand it is `unknown-placeholder` here too. So is `${astra_accessories}`
+//! (0.8.0: the integration's accessory packs, [`crate::accessories`]), which every launcher before
+//! 0.8.0 refuses the same way, 0.7.1 (Astra 0.2.8) among them: such a release needs `min_astra`
+//! 0.2.9.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -682,7 +685,7 @@ fn collect_vars(s: &str, into: &mut BTreeSet<String>) -> Result<()> {
         {
             // A `[[files]]` destination only: as a caller's variable it would be one no caller
             // passes, and Play's `missing-variable`.
-            if name == crate::pack_inbox::VARIABLE {
+            if name == crate::pack_inbox::VARIABLE || name == crate::accessories::VARIABLE {
                 return Err(LauncherError::new(codes::UNKNOWN_PLACEHOLDER)
                     .with("name", name)
                     .with("reason", "a-files-destination-only"));
@@ -839,6 +842,8 @@ impl Manifest {
                 Root::PackInbox => {
                     crate::pack_inbox::check_rule(&self.integration.id, &to, &format!("{key}.to"))?
                 }
+                // The integration's accessory packs, where the desktop companion reads them.
+                Root::Accessories => crate::accessories::check_rule(&to, &format!("{key}.to"))?,
                 Root::Game => {
                     return Err(LauncherError::new(codes::PATH_ESCAPES)
                         .with("path", f.to.clone())

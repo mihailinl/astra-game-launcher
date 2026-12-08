@@ -12,7 +12,8 @@
 //!    launcher refuses for anything else that 0.3.1 opens fails here with this launcher's refusal
 //!    (`launcher` = its version): 0.2.7 would install it, and the Astra after it would then
 //!    refuse its Play (it parses the ledger's manifest again) and a reinstall. A placeholder this
-//!    launcher reads and 0.3.1 refuses ([`NEWER_PLACEHOLDERS`]: `${astra_pack_inbox}`) is the
+//!    launcher reads and 0.3.1 refuses ([`NEWER_PLACEHOLDERS`]: `${astra_pack_inbox}`,
+//!    `${astra_accessories}`) is the
 //!    finding `needs-newer-astra{min_astra}` only when this launcher opens the zip: the release
 //!    needs that Astra, and must not reach 0.2.7's users. When both refuse it otherwise, the
 //!    finding is 0.3.1's;
@@ -89,7 +90,15 @@ fn refusal(e: &LauncherError, detail: &str) -> Finding {
 /// What this launcher reads that launcher 0.3.1 refuses as it parses the manifest
 /// (`unknown-placeholder{name}`), and the first Astra whose launcher reads it: a release that
 /// uses one cannot reach Astra 0.2.7's users, and a catalogue entry of it needs that `min_astra`.
-pub const NEWER_PLACEHOLDERS: &[(&str, &str)] = &[("astra_pack_inbox", "0.2.8")];
+///
+/// Only 0.3.1 is run here, so a placeholder newer than a LATER launcher is still found through
+/// 0.3.1's refusal (it refuses every placeholder it does not know); its row names the first Astra
+/// whose launcher reads it. `astra_accessories` (launcher 0.8.0): Astra 0.2.8 pins launcher
+/// 0.7.1, which refuses it too, so its first Astra is 0.2.9.
+pub const NEWER_PLACEHOLDERS: &[(&str, &str)] = &[
+    ("astra_pack_inbox", "0.2.8"),
+    ("astra_accessories", "0.2.9"),
+];
 
 /// The [`NEWER_PLACEHOLDERS`] row 0.3.1's refusal `e` is about, if it is one.
 fn newer_placeholder(e: &LauncherError) -> Option<&'static (&'static str, &'static str)> {
@@ -121,7 +130,7 @@ fn step1_refusal(e: &LauncherError) -> Finding {
         Some((name, min)) => Finding::new(
             astra_game_launcher::codes::NEEDS_NEWER_ASTRA,
             format!(
-                "launcher 0.3.1 (Astra 0.2.7) refuses ${{{name}}}, which Astra {min} reads: this release must not reach Astra 0.2.7's users, and its catalogue entry needs min_astra {min} or later"
+                "launcher 0.3.1 (Astra 0.2.7) refuses ${{{name}}}, which Astra {min} reads: this release must not reach the users of an Astra before {min}, and its catalogue entry needs min_astra {min} or later"
             ),
         )
         .with("min_astra", *min)
