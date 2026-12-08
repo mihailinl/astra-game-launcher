@@ -27,12 +27,17 @@ use crate::plan::{GameAction, Provenance};
 /// (`pack_inbox`), which an older launcher would uninstall without the tombstones that take them
 /// out of the companion again, or 6 for one that placed accessory packs (`accessories`), which
 /// an older launcher would uninstall leaving the pack on her and its folder held by nobody — so
-/// that no later install could ever take it back (`accessory-pack-taken`). [`read`] judges the
+/// that no later install could ever take it back (`accessory-pack-taken`), or 7 for one with a
+/// game file below the game's install folder outside the program's (`${game_root}/…`,
+/// [`crate::game_dirs`]), which an older launcher would look for below the program's folder,
+/// find missing, and so leave in the game for good at uninstall — or with a game file of a known
+/// loader recorded (`LedgerGameFile::loader`), whose uninstall an older launcher would not keep
+/// for the player's plugins that run through it (it reads no such field). [`read`] judges the
 /// schema before the shape, so from this launcher on a newer ledger is `schema-too-new` rather
-/// than a parse failure (launchers 0.3.1 and 0.4.1 already do: both refuse a schema-4, 5 or 6
+/// than a parse failure (launchers 0.3.1 and 0.4.1 already do: both refuse a schema-4 to 7
 /// ledger so); a launcher from before schema 3 parsed the shape first and fails on a schema-3
 /// ledger with an `io` error naming the unknown action.
-pub const LEDGER_SCHEMA: u32 = 6;
+pub const LEDGER_SCHEMA: u32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -77,7 +82,8 @@ pub struct LedgerBackup {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LedgerGameFile {
-    /// Below the exe's folder, `/`-separated.
+    /// Below the exe's folder, `/`-separated; or `${game_root}/…` below the game's install folder
+    /// outside the exe's (schema 7, [`crate::game_dirs`]).
     pub rel: String,
     /// Ours, or (for `keep-existing` and `share-loader`) the file that was left alone, as it was
     /// at install, or when Play found one we added rewritten by someone else.
@@ -85,6 +91,11 @@ pub struct LedgerGameFile {
     pub action: GameAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<LedgerBackup>,
+    /// The known loader this file is part of, as the plan recorded it
+    /// (`GameFileAction::loader`): what Play and uninstall judge it as. Absent otherwise; a ledger
+    /// with one is schema 7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<crate::known_loader::KnownLoader>,
 }
 
 /// What sat beside a Doorstop proxy before Astra first added it to this game: the yardstick for
@@ -251,7 +262,13 @@ pub(crate) fn read(profile: &Path) -> Result<Option<Ledger>> {
 
 /// The schema a ledger is written as: the lowest that can carry it.
 fn schema_for(ledger: &Ledger) -> u32 {
-    if ledger.accessories.is_some() {
+    if ledger
+        .game_files
+        .iter()
+        .any(|g| crate::game_dirs::below_game_root(&g.rel) || g.loader.is_some())
+    {
+        7
+    } else if ledger.accessories.is_some() {
         6
     } else if ledger.pack_inbox.is_some() {
         5

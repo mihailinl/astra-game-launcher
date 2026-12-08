@@ -47,7 +47,7 @@ use crate::error::{LauncherError, codes};
 use crate::plan::HIJACK_NAMES;
 
 mod eval;
-mod pe;
+pub(crate) mod pe;
 
 pub(crate) use pe::printable;
 

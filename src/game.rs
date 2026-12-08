@@ -75,6 +75,8 @@ impl Platform {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameTarget {
+    /// The game's install folder (for Steam, `steamapps/common/<installdir>`): `${game_root}`
+    /// ([`crate::game_dirs`]).
     pub dir: PathBuf,
     /// Relative to `dir`.
     pub exe: PathBuf,
@@ -106,8 +108,10 @@ impl GameTarget {
         Ok(self.exe_components()?.pop().unwrap_or_default())
     }
 
-    /// `${game}`: the folder holding the exe, canonical. The exe must exist.
-    pub(crate) fn game_root(&self) -> Result<PathBuf> {
+    /// `${game}`: the folder holding the exe, canonical, inside `dir` (`${game_root}`):
+    /// `path-escapes{path, reason=program-outside-game-root}` otherwise (a link on the way out of it).
+    /// The exe must exist.
+    pub(crate) fn exe_dir(&self) -> Result<PathBuf> {
         let comps = self.exe_components()?;
         let dir = canonical_dir(&self.dir)?;
         let mut exe = dir.clone();
@@ -120,8 +124,11 @@ impl GameTarget {
         }
         let parent = exe.parent().map(Path::to_path_buf).unwrap_or(dir.clone());
         let parent = canonical_dir(&parent)?;
+        // The program's folder is inside the install folder, `${game_root}`, always.
         if !parent.starts_with(&dir) {
-            return Err(LauncherError::new(codes::PATH_ESCAPES).with("path", comps.join("/")));
+            return Err(LauncherError::new(codes::PATH_ESCAPES)
+                .with("path", comps.join("/"))
+                .with("reason", crate::game_dirs::OUTSIDE));
         }
         Ok(parent)
     }

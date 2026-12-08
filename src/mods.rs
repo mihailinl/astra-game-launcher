@@ -66,6 +66,7 @@ use crate::engines::mods::{
     evaluate_one_within,
 };
 use crate::game::{GameTarget, Platform, steam_appid_of_dir};
+use crate::game_dirs::GameDirs;
 use crate::ledger::{self, Ledger};
 use crate::manifest::Manifest;
 use crate::paths::{canonical_dir, find_any_case, local_verdict, plain};
@@ -625,8 +626,8 @@ pub(crate) struct Placed {
     mods: Option<&'static Mods>,
     /// The folder detection runs on, canonical: `{source}` for the game folder.
     game_dir: PathBuf,
-    /// `${game}`, the folder holding the program: where Astra's own game files are.
-    game_root: Option<PathBuf>,
+    /// `${game}` and `${game_root}`: where Astra's own game files are.
+    dirs: Option<GameDirs>,
 }
 
 impl Placed {
@@ -640,7 +641,7 @@ impl Placed {
             code,
             bindings,
             game_dir,
-            game_root: game.game_root().ok(),
+            dirs: GameDirs::of(game).ok(),
         })
     }
 }
@@ -990,32 +991,53 @@ fn usable(p: &Path) -> bool {
 /// BepInEx (`BepInEx/core/…`, 0.5.0's rule), an older runner's UE4SS (`ue4ss/…`). A recognising
 /// file directly beside the program (UE4SS 2's) is Astra's only when the ledger placed that very
 /// file: every runner puts its proxy beside the program.
-fn astra_placed(ledger: Option<&Ledger>, game_root: Option<&Path>, files: &[PathBuf]) -> bool {
-    let (Some(ledger), Some(game_root)) = (ledger, game_root) else {
+/// The ledger's files are found where each spelling's folder puts them ([`GameDirs::locate`]):
+/// below the program's folder or, for `${game_root}/…`, below the install folder.
+fn astra_placed(ledger: Option<&Ledger>, dirs: Option<&GameDirs>, files: &[PathBuf]) -> bool {
+    let (Some(ledger), Some(dirs)) = (ledger, dirs) else {
         return false;
     };
-    let placed: Vec<String> = ledger
+    let lower = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+            .collect()
+    };
+    let placed: Vec<Vec<String>> = ledger
         .game_files
         .iter()
-        .map(|g| g.rel.to_ascii_lowercase())
+        .filter_map(|g| {
+            let comps = GameDirs::checked(&g.rel).ok()?;
+            let (base, rel) = dirs.locate(&comps);
+            Some(lower(
+                &rel.iter().fold(base.to_path_buf(), |p, c| p.join(c)),
+            ))
+        })
         .collect();
+    let exe = lower(dirs.exe());
+    let in_exe = |p: &[String]| p.len() >= exe.len() && p[..exe.len()] == *exe;
+    let below =
+        |g: &[String], folder: &[String]| g.len() > folder.len() && g[..folder.len()] == *folder;
     files.iter().any(|f| {
-        let Ok(rel) = f.strip_prefix(game_root) else {
+        if !f.starts_with(dirs.root()) {
+            return false;
+        }
+        let file = lower(f);
+        let Some((_, folder)) = file.split_last() else {
             return false;
         };
-        let rel: Vec<String> = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-            .collect();
-        let Some((_, folder)) = rel.split_last() else {
-            return false;
-        };
-        if folder.is_empty() {
-            let file = rel.join("/");
+        // Beside the program, or in a folder above it (the install folder, `bin/` of `bin/x64/`):
+        // Astra's only when the ledger placed that very file. Launcher 0.8.0 judged none above it
+        // Astra's; only a `${game_root}` file named exactly can be (review R3).
+        let above = folder.len() < exe.len() && exe[..folder.len()] == *folder;
+        if folder == exe.as_slice() || above {
             placed.contains(&file)
+        } else if in_exe(folder) {
+            // Below the program's folder: launcher 0.8.0's rule, unchanged.
+            placed.iter().any(|g| below(g, folder))
         } else {
-            let folder = format!("{}/", folder.join("/"));
-            placed.iter().any(|g| g.starts_with(&folder))
+            // Elsewhere below the install folder: only a file the ledger placed outside the
+            // program's folder can make it Astra's.
+            placed.iter().any(|g| !in_exe(g) && below(g, folder))
         }
     })
 }
@@ -1161,7 +1183,7 @@ pub(crate) fn judge(
                     let Some(kind) = LoaderKind::of_id(&r.id) else {
                         continue;
                     };
-                    if c.game_folder && astra_placed(ledger, p.game_root.as_deref(), &r.files) {
+                    if c.game_folder && astra_placed(ledger, p.dirs.as_ref(), &r.files) {
                         continue;
                     }
                     let loader = mods.loader(&r.id);
@@ -1316,11 +1338,11 @@ pub(crate) fn discover(
     {
         added_root(&look, root, &mut candidates);
     }
-    if let Ok(game_root) = game.game_root() {
+    if let Ok(exe_dir) = game.exe_dir() {
         candidates.push(Candidate {
             manager: ModManager::Manual,
             profile: String::new(),
-            root: game_root,
+            root: exe_dir,
             game_folder: true,
         });
     }
@@ -1384,6 +1406,39 @@ pub fn default_mods_source(sources: &[ModSource]) -> Option<&ModSource> {
 mod tests {
     use super::*;
 
+    /// A file the ledger placed below `${game_root}` (outside the program's folder) is found there:
+    /// a loader recognised in its folder is Astra's own, as one in a `${game}` folder is.
+    #[test]
+    fn astra_s_files_below_the_install_folder_are_its_own() {
+        let root = std::env::temp_dir().join(format!("agl-placed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("bin/x64")).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let dirs = GameDirs::new(root.join("bin/x64"), root.clone()).unwrap();
+        let ledger: Ledger = serde_json::from_value(serde_json::json!({
+            "schema": 7, "state": "installed",
+            "integration": {"id": "astra.x", "name": "X", "version": "1", "authors": [], "license": ""},
+            "source": {"sha256": ""}, "game": {"dir": root, "exe": "bin/x64/Game.exe"},
+            "manifest": "", "files": [],
+            "game_files": [
+                {"rel": "${game_root}/red4ext/plugins/AstraRED4/AstraRED4.dll", "sha256": "", "action": "add"},
+                {"rel": "winmm.dll", "sha256": "", "action": "add"}
+            ]
+        }))
+        .unwrap();
+        let placed = |rel: &str| astra_placed(Some(&ledger), Some(&dirs), &[root.join(rel)]);
+        assert!(placed("red4ext/plugins/AstraRED4/AstraRED4.dll"));
+        assert!(placed("red4ext/plugins/AstraRED4/config.json"));
+        assert!(placed("bin/x64/winmm.dll"));
+        assert!(!placed("bin/x64/version.dll"));
+        assert!(!placed("red4ext/plugins/TweakXL/TweakXL.dll"));
+        // A loader in a folder above the program's (`<root>/bin/`, the program in `bin/x64/`): the
+        // ledger's file beside the program does not make it Astra's (review R3).
+        assert!(!placed("bin/version.dll"));
+        assert!(!placed("loader.dll"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_program_is_read_from_bepinex_s_start_line() {
         let line = "[Message:   BepInEx] BepInEx 5.4.23.3 - PEAK (10/30/2026 1:23:45 PM)";
@@ -1442,7 +1497,7 @@ mod tests {
             code,
             bindings: Bindings::new(),
             game_dir: PathBuf::from("/nonexistent"),
-            game_root: None,
+            dirs: None,
         }
     }
 

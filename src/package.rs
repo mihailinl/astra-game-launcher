@@ -43,7 +43,10 @@ impl Default for Limits {
 pub(crate) struct PackFile {
     pub index: usize,
     pub entry: String,
-    /// Destination components below the profile, or below the exe's folder.
+    /// The folder `rel` is below: the profile, a companion folder, or for a game file the
+    /// program's folder (`${game}`) or the install folder (`${game_root}`).
+    pub root: Root,
+    /// Destination components below `root`.
     pub rel: Vec<String>,
     pub size: u64,
     pub sha256: String,
@@ -53,12 +56,23 @@ impl PackFile {
     pub fn rel_string(&self) -> String {
         self.rel.join("/")
     }
+
+    /// A game file's destination as the manifest names it, without the game's folders at hand:
+    /// below `${game}` as it is, below `${game_root}` as `${game_root}/…` (planning, which knows
+    /// the folders, spells it once more: [`crate::game_dirs::GameDirs::spelling`]).
+    pub(crate) fn named(&self) -> String {
+        match self.root {
+            Root::Install => format!("{}/{}", crate::game_dirs::DESTINATION, self.rel_string()),
+            _ => self.rel_string(),
+        }
+    }
 }
 
 /// One file a package places ([`GiPackage::placed_files`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlacedFile {
-    /// Where it goes: `${profile}/…`, or `${game}/…` (beside the exe).
+    /// Where it goes: `${profile}/…`, `${game}/…` (beside the exe) or `${game_root}/…` (below the
+    /// game's install folder), as the manifest names it.
     pub dest: String,
     /// The zip entry it is read from.
     pub entry: String,
@@ -294,7 +308,7 @@ impl GiPackage {
             let into = match dest.root {
                 Root::PackInbox => &mut inbox,
                 Root::Accessories => &mut accessories,
-                Root::Profile | Root::Game => &mut profile_files,
+                Root::Profile | Root::Game | Root::Install => &mut profile_files,
             };
             let before = into.len();
             match from_pattern(&rule.from, &format!("files[{n}].from"))? {
@@ -310,6 +324,7 @@ impl GiPackage {
                     into.push(PackFile {
                         index,
                         entry: entry.clone(),
+                        root: dest.root,
                         rel,
                         size,
                         sha256: String::new(),
@@ -326,6 +341,7 @@ impl GiPackage {
                             into.push(PackFile {
                                 index: *index,
                                 entry: entry.clone(),
+                                root: dest.root,
                                 rel,
                                 size: *size,
                                 sha256: String::new(),
@@ -357,6 +373,7 @@ impl GiPackage {
             game_files.push(PackFile {
                 index,
                 entry: entry.clone(),
+                root: dest.root,
                 rel: dest.rel,
                 size,
                 sha256: String::new(),
@@ -376,10 +393,12 @@ impl GiPackage {
         for set in [&profile_files, &game_files, &inbox, &accessories] {
             let mut dests: HashSet<String> = HashSet::new();
             for f in set {
-                if !dests.insert(f.rel_string().to_lowercase()) {
+                // A game file below either game folder: named with its root, so one below each
+                // is two (planning, which knows the folders, makes one file of the same path).
+                if !dests.insert(f.named().to_lowercase()) {
                     return Err(LauncherError::new(codes::MANIFEST_INVALID)
                         .with("key", "files")
-                        .with("detail", format!("two sources for {}", f.rel_string())));
+                        .with("detail", format!("two sources for {}", f.named())));
                 }
             }
         }
@@ -457,7 +476,8 @@ impl GiPackage {
     /// Every file an install of this package places: the `[[files]]` into the profile, the packs
     /// it hands the desktop companion (`${astra_pack_inbox}/…`), its accessory packs
     /// (`${astra_accessories}/<pack>/…`, each pack's `accessories.toml` after its models), then the
-    /// `[[game_files]]` beside the exe, each with the digest read at [`GiPackage::open`].
+    /// `[[game_files]]` (`${game}/…`, `${game_root}/…`), each with the digest read at
+    /// [`GiPackage::open`].
     pub fn placed_files(&self) -> Vec<PlacedFile> {
         let place = |root: &str, f: &PackFile| PlacedFile {
             dest: format!("${{{root}}}/{}", f.rel_string()),
@@ -479,7 +499,10 @@ impl GiPackage {
                     .flat_map(|p| &p.files)
                     .map(|f| place(crate::accessories::VARIABLE, f)),
             )
-            .chain(self.game_files.iter().map(|f| place("game", f)))
+            .chain(self.game_files.iter().map(|f| match f.root {
+                Root::Install => place(crate::game_dirs::VARIABLE, f),
+                _ => place("game", f),
+            }))
             .collect()
     }
 
@@ -497,7 +520,7 @@ impl GiPackage {
                 .iter()
                 .enumerate()
                 .map(|(n, f)| SummaryGameFile {
-                    rel_path: f.rel_string(),
+                    rel_path: f.named(),
                     sha256: f.sha256.clone(),
                     pinned: m.game_files[n].sha256.is_some(),
                 })
