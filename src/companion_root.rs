@@ -156,9 +156,21 @@ pub(crate) fn write_hold<T: Serialize>(
     profile: &Path,
     hold: &T,
 ) -> Result<()> {
+    write_hold_named(root, dir, &hold_name(profile), hold)
+}
+
+/// [`write_hold`] under a name of the caller's, which must be a hold's
+/// (`.astra-launcher-<…>.holds`, so [`holds_in`] reads it).
+pub(crate) fn write_hold_named<T: Serialize>(
+    root: &Path,
+    dir: &[String],
+    name: &str,
+    hold: &T,
+) -> Result<()> {
+    debug_assert!(name.starts_with(HOLD_PREFIX) && name.ends_with(HOLD_EXT));
     let text = serde_json::to_vec_pretty(hold).map_err(LauncherError::io)?;
     let mut rel = dir.to_vec();
-    rel.push(hold_name(profile));
+    rel.push(name.to_owned());
     write_atomic(&prepare_target(root, &rel)?, &text)
 }
 

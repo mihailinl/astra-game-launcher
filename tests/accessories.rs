@@ -68,6 +68,21 @@ fn armour(version: &str) -> GiPackage {
     open(&zip_of(INTO, version, &mc(TOML))).unwrap()
 }
 
+/// [`armour`]'s pack `mc`, from ANOTHER integration.
+fn foreign_armour() -> GiPackage {
+    let m = runner_manifest(INTO).replacen("id = \"test.unity\"", "id = \"other.thing\"", 1);
+    let mut entries = vec![
+        E::File("astra-gi.toml", m.as_bytes()),
+        E::File("winhttp.dll", WINHTTP),
+        E::File("doorstop_config.ini", DOORSTOP_INI),
+        E::File("BepInEx/core/BepInEx.Preloader.dll", PRELOADER),
+        E::File("BepInEx/core/BepInEx.dll", CORE_DLL),
+    ];
+    let files = mc(TOML);
+    entries.extend(files.iter().map(|(n, b)| E::File(n, b)));
+    open(&zip(&entries)).unwrap()
+}
+
 /// (code, reason) of opening a zip with `rules` and `files`.
 fn refused(rules: &str, files: &[(&str, Vec<u8>)]) -> (String, Option<String>) {
     let e = open(&zip_of(rules, "1.0.0", files)).unwrap_err();
@@ -561,9 +576,10 @@ fn a_pack_another_install_holds_stays() {
 }
 
 /// A file the person changed since is left where it is and reported; the rest goes, and the
-/// folder stays as long as it holds something.
+/// folder stays as long as it holds something — still this integration's, so a reinstall takes it
+/// back (and its last uninstall then removes it), while another integration's install cannot.
 #[test]
-fn an_edited_file_stays_and_is_reported() {
+fn an_edited_file_stays_and_the_folder_stays_ours() {
     let w = World::new();
     w.install(&armour("1.0.0"));
     fs::write(w.pack().join("iron_helmet.glb"), b"glTF my own helmet").unwrap();
@@ -571,10 +587,39 @@ fn an_edited_file_stays_and_is_reported() {
     assert_eq!(r.kept, ["mc/iron_helmet.glb"]);
     assert_eq!(r.removed.len(), 2, "{r:?}");
     assert!(r.packs_removed.is_empty());
+    assert_eq!(w.files(), ["iron_helmet.glb"], "no empty subfolder");
+    assert_eq!(w.holds(), 1, "the hold that keeps it ours");
+
     assert_eq!(
-        w.names(),
-        ["iron_helmet.glb"],
-        "no hold, no empty subfolder"
+        w.plan(&foreign_armour()).unwrap_err().code,
+        codes::ACCESSORY_PACK_TAKEN
+    );
+    w.install(&armour("1.0.0"));
+    assert_eq!(fs::read(w.pack().join("iron_helmet.glb")).unwrap(), HELMET);
+    let r = w.uninstall().accessories.unwrap();
+    assert_eq!(r.packs_removed, ["mc"], "{r:?}");
+    assert!(!w.pack().exists());
+}
+
+/// A file the person's system drops into the folder (macOS's `.DS_Store`) keeps it too, ours.
+#[test]
+fn a_dropped_file_never_strands_the_folder() {
+    let w = World::new();
+    w.install(&armour("1.0.0"));
+    fs::write(w.pack().join(".DS_Store"), b"\0\0\0\x01Bud1").unwrap();
+    let r = w.uninstall().accessories.unwrap();
+    assert_eq!(r.removed.len(), 3, "{r:?}");
+    assert!(r.kept.is_empty() && r.packs_removed.is_empty(), "{r:?}");
+    assert!(w.pack().join(".DS_Store").exists());
+    assert_eq!(
+        w.plan(&foreign_armour()).unwrap_err().code,
+        codes::ACCESSORY_PACK_TAKEN
+    );
+    w.install(&armour("1.0.0"));
+    assert_eq!(
+        w.holds(),
+        1,
+        "the left hold goes when the folder is ours again"
     );
 }
 

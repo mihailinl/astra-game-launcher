@@ -94,6 +94,7 @@ const WRITES: &[&str] = &[
     "accessories::undo(",
     "accessories::remove_emptied_folders(",
     "companion_root::write_hold(",
+    "companion_root::write_hold_named(",
     "companion_root::remove_hold(",
     "apply_prefix(",
     "restore_prefix(",

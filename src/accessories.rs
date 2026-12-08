@@ -43,7 +43,10 @@
 //!   (`render/accessory/catalog.rs:76`), so a dot-led hold is inert to both. An uninstall leaves a
 //!   pack another profile's live install holds as it is; the last one removes the files that
 //!   still have our digest (one the person changed stays, reported in `kept`), then the folder
-//!   once it is empty.
+//!   once it is empty. When something stays in it (that changed file, a `.DS_Store`, a file the
+//!   person put there), it keeps one hold that holds nothing but names the integration
+//!   (`.astra-launcher-left.holds`): a later install of the same integration takes the folder
+//!   back, and no other integration's can.
 //!
 //! Launchers before 0.8.0 refuse the placeholder when they parse the manifest
 //! (`unknown-placeholder`): launcher 0.7.1 is what Astra 0.2.8 pins, so a release that uses it
@@ -61,7 +64,7 @@ use zip::ZipArchive;
 
 use crate::companion_root::{
     PlannedRoot, check_root, existing_dir, folder_id_ok, holds_in, open_recorded_root, plan_root,
-    profile_alive, remove_hold, same_root, write_hold,
+    profile_alive, remove_hold, same_root, write_hold, write_hold_named,
 };
 use crate::ctx::Ctx;
 use crate::error::{LauncherError, Result, codes};
@@ -180,7 +183,15 @@ struct Hold {
     integration: String,
     /// The canonical profile.
     profile: PathBuf,
+    /// Written by the LAST uninstall when the folder could not go (a file the person changed or
+    /// put there, a `.DS_Store`): it holds nothing, and keeps the folder the integration's, so a
+    /// later install of it takes the folder back (and no other integration's can).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
 }
+
+/// [`Hold::left`]'s name: one per folder, whichever profile wrote it.
+const LEFT_HOLD: &str = ".astra-launcher-left.holds";
 
 fn invalid(reason: &str) -> LauncherError {
     LauncherError::new(codes::ACCESSORY_PACK_INVALID).with("reason", reason)
@@ -529,8 +540,14 @@ pub(crate) fn place(
             schema: 1,
             integration: id.clone(),
             profile: profile.to_path_buf(),
+            left: false,
         };
         write_hold(&root, &[DIR.to_owned(), pp.pack.clone()], profile, &hold)?;
+        // A folder a last uninstall left (`Hold::left`) is held again: that hold has done its job.
+        let left = root.join(DIR).join(&pp.pack).join(LEFT_HOLD);
+        if fs::symlink_metadata(&left).is_ok_and(|m| m.is_file()) {
+            fs::remove_file(&left).map_err(|e| LauncherError::io_at(&e, &left))?;
+        }
         for (f, af) in p.files.iter().zip(&pp.files) {
             ctx.check()?;
             if AccessoryPack::rel(f) != af.rel || f.sha256 != af.sha256 {
@@ -552,7 +569,8 @@ pub(crate) fn place(
 /// install holds is left as it is (only this profile's hold goes); otherwise every file of ours
 /// that still has our digest goes (`accessories.toml` first, so the engine never reads a toml
 /// naming a model already gone), then this profile's hold, then holds of the same integration
-/// whose profile no longer holds a ledger, then the folder once it is empty. With `again` (the
+/// whose profile no longer holds a ledger, then the folder once it is empty — or, when something
+/// stays in it, a [`Hold::left`] that keeps it this integration's. With `again` (the
 /// plan of the update replacing this install, below the same root) a pack it places again keeps
 /// its hold and folder and the files the update writes again: only the files it no longer ships
 /// go. `None` when the ledger placed no pack.
@@ -596,7 +614,9 @@ pub(crate) fn undo(
         };
         let replacing = again.and_then(|a| a.packs.iter().find(|p| p.pack == pack.pack));
         let others = holds_in::<Hold>(&dir, &own);
-        let held = others.iter().any(|(_, h)| profile_alive(&h.profile));
+        let held = others
+            .iter()
+            .any(|(_, h)| !h.left && profile_alive(&h.profile));
         if held && replacing.is_none() {
             remove_hold(&dir, profile)?;
             report.held.push(pack.pack.clone());
@@ -638,15 +658,31 @@ pub(crate) fn undo(
             continue;
         }
         remove_hold(&dir, profile)?;
-        // Holds of this integration whose profile is gone hold nothing: they go with the folder.
+        // Holds of this integration that hold nothing (their profile is gone, or a previous last
+        // uninstall left them): they go with the folder.
         for (name, h) in &others {
-            if h.integration == ledger.integration.id && !profile_alive(&h.profile) {
+            if h.integration == ledger.integration.id && (h.left || !profile_alive(&h.profile)) {
                 let p = dir.join(name);
                 fs::remove_file(&p).map_err(|e| LauncherError::io_at(&e, &p))?;
             }
         }
         if fs::remove_dir(&dir).is_ok() {
             report.packs_removed.push(pack.pack.clone());
+        } else if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            // Something stays (a file the person changed or put there): the folder stays the
+            // integration's, or no later install of it could ever take it back.
+            let left = Hold {
+                schema: 1,
+                integration: ledger.integration.id.clone(),
+                profile: profile.to_path_buf(),
+                left: true,
+            };
+            write_hold_named(
+                &root,
+                &[DIR.to_owned(), pack.pack.clone()],
+                LEFT_HOLD,
+                &left,
+            )?;
         }
     }
     Ok(Some(report))
