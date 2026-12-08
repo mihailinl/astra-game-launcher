@@ -93,6 +93,7 @@ const WRITES: &[&str] = &[
     "accessories::place(",
     "accessories::undo(",
     "accessories::prune(",
+    "accessories::claim(",
     "accessories::remove_ours(",
     "accessories::remove_emptied_folders(",
     "companion_root::write_hold(",

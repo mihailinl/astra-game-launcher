@@ -554,6 +554,27 @@ fn a_folder_that_is_not_ours_is_taken() {
     }
 }
 
+/// Two integrations planned for one pack id before either installs: the first install takes the
+/// folder, the second is refused and writes nothing there.
+#[test]
+fn of_two_integrations_planned_for_one_pack_the_first_install_wins() {
+    let a = World::new();
+    let b = World::beside();
+    let ours = armour("1.0.0");
+    let theirs = foreign_armour();
+    let plan_a = a.plan(&ours).unwrap();
+    let plan_b = b.plan_into(&theirs, Some(&a.root())).unwrap();
+    install(&ours, &plan_a, &a.target(), ACCEPT, &Ctx::silent()).unwrap();
+    let before = a.names();
+    let e = install(&theirs, &plan_b, &b.target(), ACCEPT, &Ctx::silent()).unwrap_err();
+    assert_eq!(
+        (e.code, e.param("pack")),
+        (codes::ACCESSORY_PACK_TAKEN, Some("mc"))
+    );
+    assert_eq!(a.names(), before);
+    assert!(!b.profile().join("astra-launcher-ledger.json").exists());
+}
+
 /// A runner installed into two games places into ONE pack folder: uninstalling it from one game
 /// leaves the pack the other still wears (its hold names it); the last uninstall removes it.
 #[test]

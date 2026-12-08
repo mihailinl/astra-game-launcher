@@ -507,6 +507,37 @@ pub(crate) fn ledger_of(plan: &AccessoriesPlan) -> LedgerAccessories {
     }
 }
 
+/// Makes `<root>/accessories/<pack>/` this integration's to write into, below the canonical
+/// `root`: the folder is CREATED here (`create_dir`, which only one caller can win), or it
+/// already exists and one of its holds names `integration`. So two integrations installing the
+/// same pack id at once never both pass: the one whose `create_dir` lost finds a folder with no
+/// hold of its own (`accessory-pack-taken`), whatever the winner has written yet. A link on the
+/// way is `path-escapes`.
+fn claim(root: &Path, pack: &str, integration: &str) -> Result<()> {
+    let io = |e: std::io::Error, p: &Path| LauncherError::io_at(&e, p);
+    let base = root.join(DIR);
+    if existing_dir(root, &[DIR])?.is_none() {
+        match fs::create_dir(&base) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io(e, &base)),
+        }
+        // Made by us or by someone at the same moment: a real folder either way, or refused.
+        existing_dir(root, &[DIR])?;
+    }
+    let dir = base.join(pack);
+    match fs::create_dir(&dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            match existing_dir(root, &[DIR, pack])? {
+                Some(d) if owned_by(&d, integration) => Ok(()),
+                _ => Err(taken(pack)),
+            }
+        }
+        Err(e) => Err(io(e, &dir)),
+    }
+}
+
 /// Install's half: per pack, its folder checked to be this integration's (or none yet), the hold
 /// first (an uninstall of another profile reading the folder before the first file lands sees
 /// this one holding it), then every file in the plan's order — the models, `accessories.toml`
@@ -531,11 +562,7 @@ pub(crate) fn place(
         if p.pack != pp.pack || p.files.len() != pp.files.len() {
             return Err(stale());
         }
-        if let Some(dir) = existing_dir(&root, &[DIR, &pp.pack])?
-            && !owned_by(&dir, id)
-        {
-            return Err(taken(&pp.pack));
-        }
+        claim(&root, &pp.pack, id)?;
         let hold = Hold {
             schema: 1,
             integration: id.clone(),
@@ -772,6 +799,43 @@ fn remove_emptied_folders(dir: &Path, files: &[LedgerFile]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folder is claimed by creating it: a folder that is there already with no hold of this
+    /// integration — another integration's install that won the `create_dir` a moment before and
+    /// has not written its hold yet — is taken; one with this integration's hold is ours.
+    #[test]
+    fn a_pack_folder_is_claimed_by_creating_it() {
+        let root = std::env::temp_dir().join(format!("agl-claim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        claim(&root, "mc", "a.one").expect("a fresh folder is ours");
+        assert!(root.join("accessories/mc").is_dir());
+        let e = claim(&root, "mc", "b.two").unwrap_err();
+        assert_eq!(
+            (e.code, e.param("pack")),
+            (codes::ACCESSORY_PACK_TAKEN, Some("mc"))
+        );
+        let hold = Hold {
+            schema: 1,
+            integration: "a.one".to_owned(),
+            profile: root.join("profile"),
+            left: false,
+        };
+        write_hold(
+            &root,
+            &[DIR.to_owned(), "mc".to_owned()],
+            &root.join("profile"),
+            &hold,
+        )
+        .unwrap();
+        claim(&root, "mc", "a.one").expect("its own folder");
+        assert_eq!(
+            claim(&root, "mc", "b.two").unwrap_err().code,
+            codes::ACCESSORY_PACK_TAKEN
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn an_item_file_is_what_the_engine_follows_and_the_launcher_places() {
