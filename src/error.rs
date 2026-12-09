@@ -474,6 +474,9 @@ impl LauncherError {
                 "Steam's Valve Anti-Cheat flag for this game could not be read; accept that explicitly"
             }
             codes::FOREIGN_LOADER => "another mod loader is installed beside the game",
+            codes::SHARED_LOADER_CHANGED if self.param("loader") == Some("red4ext") => {
+                "the RED4ext loader the player has changed since install, so the game was not started without its plugins: the loader beside the program is no longer RED4ext's, or RED4ext itself is gone"
+            }
             codes::SHARED_LOADER_CHANGED => {
                 "the mod loader shared with another mod manager was replaced by one that does not take this integration's launch options; update that mod manager, or remove its loader and install again"
             }

@@ -109,11 +109,41 @@ fn a_root_file_is_placed_at_the_root_and_removed_at_uninstall() {
     let r = uninstall(&w.profile(), &w.target()).unwrap();
     assert_eq!(r.removed, ["${game_root}/mods/modAstra/content/mod.txt"]);
     assert!(!w.root().join("mods/modAstra/content/mod.txt").exists());
+    // The folders it was in go with it (0.9.1), up to the first one that holds something.
+    assert!(!w.root().join("mods/modAstra").exists());
     assert_eq!(
         fs::read(w.root().join("mods/modOther/x.txt")).unwrap(),
         b"theirs"
     );
     assert!(installed(&w.profile()).unwrap().is_none());
+}
+
+/// 0.9.1: the walk up from a removed `${game_root}` file stops at a folder with something else in
+/// it, never removes `${game_root}` or the program's folder, and leaves `${game}` files' folders
+/// as 0.8.0 did.
+#[test]
+fn emptied_folders_go_up_to_the_first_that_holds_something() {
+    let w = World::new();
+    write(&w.root().join("mods/keep/theirs.txt"), b"theirs");
+    let pkg = open(&package(
+        "test.root",
+        "1.0.0",
+        &[
+            ("a.txt", "${game_root}/mods/keep/ours/deep/a.txt", MOD),
+            ("b.txt", "${game_root}/lonely/one/b.txt", MOD),
+            ("c.txt", "${game}/sub/c.txt", MOD),
+        ],
+    ))
+    .unwrap();
+    plan_and_install(&pkg, &w.target(), &w.profile());
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert!(!w.root().join("mods/keep/ours").exists());
+    assert!(w.root().join("mods/keep/theirs.txt").exists());
+    assert!(!w.root().join("lonely").exists());
+    assert!(w.root().join("bin/x64").is_dir());
+    assert!(w.root().is_dir());
+    // `${game}`: as before, its folder stays.
+    assert!(w.root().join("bin/x64/sub").is_dir());
 }
 
 /// A first-party file of the player's at a `${game_root}` path is backed up and put back, as one
@@ -534,4 +564,51 @@ fn the_exact_spelling_is_ours_beside_another_case() {
         after, before,
         "the player's folders untouched, no hold written into them"
     );
+}
+
+/// 0.9.1: our claimed folder found in another letter case (an empty one an older uninstall
+/// left) is written into, not copied beside in the package's spelling; the plan and the ledger
+/// spell the on-disk folder. (Case-insensitive file systems have one folder: nothing to see.)
+#[test]
+fn a_claimed_folder_in_another_case_is_written_into() {
+    let w = World::new();
+    fs::create_dir_all(w.root().join("bin/x64/Someone.Mod/content")).unwrap();
+    if w.root().join("bin/x64/someone.mod").exists() {
+        return;
+    }
+    let pkg = open(&package(
+        "someone.mod",
+        "1.0.0",
+        &[("m.txt", "${game}/someone.mod/m.txt", MOD)],
+    ))
+    .unwrap();
+    let plan = plan_install_in(
+        &pkg,
+        &w.target(),
+        &w.profile(),
+        &astra_game_launcher::EngineSet::empty(),
+        Provenance::Community,
+        None,
+    )
+    .unwrap();
+    assert_eq!(plan.game_files[0].rel_path, "Someone.Mod/m.txt");
+    install(
+        &pkg,
+        &plan,
+        &w.target(),
+        ACCEPT,
+        &astra_game_launcher::Ctx::silent(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(w.root().join("bin/x64/Someone.Mod/m.txt")).unwrap(),
+        MOD
+    );
+    assert!(!w.root().join("bin/x64/someone.mod").exists());
+    assert_eq!(
+        ledger_json(&w.profile())["game_files"][0]["rel"],
+        "Someone.Mod/m.txt"
+    );
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert!(!w.root().join("bin/x64/someone.mod").exists());
 }
