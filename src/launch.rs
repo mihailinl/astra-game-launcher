@@ -1061,7 +1061,13 @@ pub fn prepare_launch_with(
         }
         _ => None,
     };
-    let start_appid = game.steam_appid.filter(|_| wine.is_none());
+    // A game started with an anti-cheat it lets the player turn off is started as its own
+    // program, never through Steam, whose launch entries may start the anti-cheat
+    // (`EngineSet::anti_cheat_off`): `SteamAppId` tells the Steam API in it which app it is.
+    let anti_cheat_off = crate::plan::anti_cheat_off(game, trusted, engines)?.is_some();
+    let start_appid = game
+        .steam_appid
+        .filter(|_| wine.is_none() && !anti_cheat_off);
     if start_appid.is_some() && steam.is_none() {
         return Err(LauncherError::new(codes::STEAM_NOT_FOUND));
     }
@@ -1235,12 +1241,15 @@ pub fn prepare_launch_with(
             }
         }
         None => {
-            let env = m
+            let mut env = m
                 .launch
                 .env
                 .iter()
                 .map(|(k, v)| Ok((k.clone(), x.expand(v)?)))
                 .collect::<Result<Vec<_>>>()?;
+            if anti_cheat_off && let Some(appid) = trusted {
+                env.push(("SteamAppId".to_owned(), appid.to_string()));
+            }
             let exe = plain(&exe_dir.join(&exe_file));
             let (program, args, env) = match &wine {
                 // The integration's Wine overrides ride `WINEDLLOVERRIDES`, with Doorstop's

@@ -161,9 +161,10 @@ pub fn install(
 /// [`install`], planning again also with the anti-cheat markers `current` carries now
 /// ([`EngineSet::anti_cheat_markers`]: the signed catalogue's `anticheat[]`, as the daemon hands
 /// them to [`crate::plan_install_in`]), so a marker the catalogue added between the consent sheet
-/// and the install still refuses it (`anti-cheat{kind=listed-anti-cheat}`). Only the markers are
-/// read from `current`: the engine is checked with the pinned descriptor alone, as [`install`]
-/// checks it.
+/// and the install still refuses it (`anti-cheat{kind=listed-anti-cheat}`). Only the markers and
+/// the anti-cheats games let the player turn off ([`EngineSet::anti_cheat_off_rows`]) are read
+/// from `current`: the engine is checked with the pinned descriptor alone, as [`install`] checks
+/// it.
 pub fn install_in(
     pkg: &GiPackage,
     plan: &InstallPlan,
@@ -188,7 +189,8 @@ pub fn install_in(
         Some(pinned) => pinned.engine_set()?,
         None => EngineSet::empty(),
     }
-    .with_anti_cheat_markers(current.anti_cheat_markers().to_vec());
+    .with_anti_cheat_markers(current.anti_cheat_markers().to_vec())
+    .with_anti_cheat_off(current.anti_cheat_off_rows().to_vec());
     let pick = plan
         .engine_descriptor
         .as_ref()

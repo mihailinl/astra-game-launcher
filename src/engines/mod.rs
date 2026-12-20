@@ -74,6 +74,7 @@ pub(crate) fn builtin() -> &'static EngineSet {
             entries,
             skipped: Vec::new(),
             markers: Markers::default(),
+            anti_cheat_off: Vec::new(),
         }
     });
     &SET
@@ -262,6 +263,25 @@ pub struct AntiCheatMarker {
     pub value: String,
 }
 
+/// An anti-cheat a game lets the player turn off, and the program that runs the game without it:
+/// the caller's own, vouched-for data (Astra compiles its rows in), never read from the game or
+/// from any catalogue. 7 Days to Die: Steam's own launch entry "Launch game without EAC" starts
+/// the game with Easy Anti-Cheat off, and `7DaysToDie.exe` started directly runs it so.
+///
+/// For that game (`appid`, the TRUSTED one) and that program (`program`, `/`-separated, relative
+/// to the install folder, compared ignoring ASCII case), the anti-cheat gate does not refuse for
+/// the folder signature `kind`, on Windows only, and Play starts `program` itself, never through
+/// Steam (whose launch entries may start the anti-cheat). Every other signal still refuses: another
+/// kind, the catalogue's markers, a kernel driver installed from the folder, Steam's launch entries
+/// naming an anti-cheat's bootstrapper (the game made it mandatory), VAC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AntiCheatOff {
+    pub appid: u32,
+    /// An [`crate::ANTI_CHEAT_SIGNATURES`] code (`easy-anti-cheat`).
+    pub kind: String,
+    pub program: String,
+}
+
 /// The markers an [`EngineSet`] carries, folded for lookup: each kind's values, ASCII lower-case.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Markers {
@@ -303,6 +323,7 @@ pub struct EngineSet {
     pub(crate) entries: Vec<Admitted>,
     skipped: Vec<Skipped>,
     markers: Markers,
+    anti_cheat_off: Vec<AntiCheatOff>,
 }
 
 impl EngineSet {
@@ -436,6 +457,30 @@ impl EngineSet {
     /// The anti-cheat markers this set carries, in the order given.
     pub fn anti_cheat_markers(&self) -> &[AntiCheatMarker] {
         &self.markers.given
+    }
+
+    /// The anti-cheats games let the player turn off ([`AntiCheatOff`]), added to any given
+    /// before. Only a row whose `kind` is a folder signature's code counts.
+    pub fn with_anti_cheat_off(mut self, rows: Vec<AntiCheatOff>) -> EngineSet {
+        self.anti_cheat_off.extend(rows.into_iter().filter(|r| {
+            crate::ANTI_CHEAT_SIGNATURES
+                .iter()
+                .any(|s| s.code == r.kind)
+        }));
+        self
+    }
+
+    /// The [`AntiCheatOff`] rows this set carries, in the order given.
+    pub fn anti_cheat_off_rows(&self) -> &[AntiCheatOff] {
+        &self.anti_cheat_off
+    }
+
+    /// The row for this game and program, when one was given: `appid` the trusted one, `exe` the
+    /// program's `/`-separated path below the install folder.
+    pub fn anti_cheat_off(&self, appid: u32, exe: &str) -> Option<&AntiCheatOff> {
+        self.anti_cheat_off
+            .iter()
+            .find(|r| r.appid == appid && r.program.eq_ignore_ascii_case(exe))
     }
 
     pub(crate) fn markers(&self) -> &Markers {

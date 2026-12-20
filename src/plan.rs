@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::accessories::AccessoriesPlan;
 use crate::detect::{anti_cheat_in_paths, anti_cheat_scan, engine_of_exe_with, is_walked_program};
 use crate::doorstop;
-use crate::engines::{Descriptor, EngineCode, EngineSet, Moderation, Origin};
+use crate::engines::{AntiCheatOff, Descriptor, EngineCode, EngineSet, Moderation, Origin};
 use crate::error::{LauncherError, Result, codes};
 use crate::former::{self, FormerKind};
 use crate::game::{GameTarget, Platform};
@@ -665,9 +665,12 @@ pub(crate) fn refuse_anti_cheat(
     engines: &EngineSet,
 ) -> Result<()> {
     let refuse = |kind: String| Err(LauncherError::new(codes::ANTI_CHEAT).with("kind", kind));
+    // A folder signature the game lets the player turn off, for the program that runs it so
+    // ([`EngineSet::anti_cheat_off`]): not refused for that one kind. Everything else still is.
+    let off = anti_cheat_off(game, appid, engines)?;
     if let Some(kind) = anti_cheat_scan(game_dir, &absolute(&game.dir)?, engines)?
         .into_iter()
-        .next()
+        .find(|kind| off.is_none_or(|o| o.kind != *kind))
     {
         return refuse(kind);
     }
@@ -689,6 +692,20 @@ pub(crate) fn refuse_anti_cheat(
         }
     }
     Ok(())
+}
+
+/// The [`AntiCheatOff`] row that holds for this game now: one given for its trusted `appid` and
+/// its program, on Windows (elsewhere the game could only be started through Steam, whose launch
+/// entries may start the anti-cheat). Planning and Play ask the same.
+pub(crate) fn anti_cheat_off<'e>(
+    game: &GameTarget,
+    appid: Option<u32>,
+    engines: &'e EngineSet,
+) -> Result<Option<&'e AntiCheatOff>> {
+    let (Some(appid), Platform::Windows) = (appid, &game.platform) else {
+        return Ok(None);
+    };
+    Ok(engines.anti_cheat_off(appid, &game.exe_rel()?))
 }
 
 /// What the game file at `path` will be once the current install (if any) is uninstalled:

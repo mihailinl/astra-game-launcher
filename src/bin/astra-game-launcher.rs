@@ -27,11 +27,12 @@ USAGE
   astra-game-launcher plan <zip> --sha256 <hex> --game <dir> --exe <rel> [--appid N]
                            [--proton-prefix P] [--platform windows|linux-proton|linux-native]
                            [--steam-root <dir>] --profile <dir> [--user-pack-root <dir>]
-                           [--json]
+                           [--anti-cheat-off <appid>:<kind>:<program>]… [--json]
   astra-game-launcher install <same as plan> --yes [--accept-vac-unchecked] [--json]
   astra-game-launcher launch --profile <dir> --game <dir> --exe <rel> [--appid N]
                              [--proton-prefix P] [--platform …] [--steam <path>]
-                             [--var k=v]… [--vars-stdin] [--dry-run] [--json]
+                             [--var k=v]… [--vars-stdin] [--anti-cheat-off …]… [--dry-run]
+                             [--json]
   astra-game-launcher uninstall --profile <dir> --game <dir> --exe <rel> [--proton-prefix P]
                                 [--platform …] [--json]
   astra-game-launcher mods --profile <dir> --game <dir> --exe <rel> [--appid N] [--platform …]
@@ -61,6 +62,11 @@ NOTES
   (`pack-inbox-unavailable`) without it. Uninstall writes the packs' tombstones there. Its
   accessory packs (`${astra_accessories}`) go to <dir>/accessories/<pack>/ (refused,
   `accessories-unavailable`, without it); uninstall removes them again.
+  `--anti-cheat-off <appid>:<kind>:<program>` vouches that the game with that trusted appid lets
+  the player turn the anti-cheat `kind` (a folder signature's code, `easy-anti-cheat`) off, and
+  that `program` (relative to --game) runs it so: on Windows that one kind is then not refused,
+  and `launch` starts the program itself instead of asking Steam. Every other anti-cheat signal
+  still refuses. Astra passes its own rows; the command line takes them for a check by hand.
   `launch --dry-run` prepares everything (INI keys, the Proton overrides, which uninstall
   reverts) and prints the command without starting it.
   `mods` lists the player's own mods for the game (r2modman, Thunderstore Mod Manager, Gale, a
@@ -470,6 +476,33 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), LauncherError> {
     Ok(())
 }
 
+/// The set `plan`, `install` and `launch` hand the launcher: no descriptors, no markers, and each
+/// `--anti-cheat-off <appid>:<kind>:<program>` row (`EngineSet::with_anti_cheat_off`).
+fn anti_cheat_off(a: &Args) -> Result<gl::EngineSet, LauncherError> {
+    let mut rows = Vec::new();
+    for v in a.opts.get("--anti-cheat-off").into_iter().flatten() {
+        let mut parts = v.splitn(3, ':');
+        let (Some(appid), Some(kind), Some(program)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(usage("--anti-cheat-off takes <appid>:<kind>:<program>"));
+        };
+        let appid = appid
+            .parse()
+            .map_err(|_| usage("--anti-cheat-off: the appid is a number"))?;
+        if !gl::ANTI_CHEAT_SIGNATURES.iter().any(|s| s.code == kind) {
+            return Err(usage(format!(
+                "--anti-cheat-off: {kind} is no folder signature's code"
+            )));
+        }
+        rows.push(gl::AntiCheatOff {
+            appid,
+            kind: kind.to_owned(),
+            program: program.replace('\\', "/"),
+        });
+    }
+    Ok(gl::EngineSet::empty().with_anti_cheat_off(rows))
+}
+
 fn run(argv: &[String]) -> Result<Output, LauncherError> {
     let cmd = argv.first().map(String::as_str).unwrap_or("help");
     match cmd {
@@ -488,18 +521,24 @@ fn run(argv: &[String]) -> Result<Output, LauncherError> {
             })
         }
         "plan" | "install" => {
-            let mut opts = vec!["--sha256", "--profile", "--user-pack-root"];
+            let mut opts = vec![
+                "--sha256",
+                "--profile",
+                "--user-pack-root",
+                "--anti-cheat-off",
+            ];
             opts.extend_from_slice(GAME_OPTS);
             let a = Args::parse(argv, &opts, &["--json", "--yes", "--accept-vac-unchecked"])?;
             let pkg = open_package(&a)?;
             let game = game_target(&a)?;
+            let engines = anti_cheat_off(&a)?;
             // `plan_install`'s planning (row 18 of the debt file: first-party, no descriptors),
             // with the companion's user root when one is named.
             let plan = gl::plan_install_with_user_pack_root(
                 &pkg,
                 &game,
                 Path::new(a.need("--profile")?),
-                &gl::EngineSet::empty(),
+                &engines,
                 gl::Provenance::FirstParty,
                 None,
                 a.one("--user-pack-root").map(Path::new),
@@ -530,7 +569,7 @@ fn run(argv: &[String]) -> Result<Output, LauncherError> {
             let accept = gl::Accept {
                 vac_unchecked: a.flag("--accept-vac-unchecked"),
             };
-            let ledger = gl::install(&pkg, &plan, &game, accept, &ctx)?;
+            let ledger = gl::install_in(&pkg, &plan, &game, accept, &engines, &ctx)?;
             let text = format!(
                 "{}installed: {} profile files, {} game files\n",
                 plan_text(&plan),
@@ -543,7 +582,7 @@ fn run(argv: &[String]) -> Result<Output, LauncherError> {
             })
         }
         "launch" => {
-            let mut opts = vec!["--profile", "--steam", "--var"];
+            let mut opts = vec!["--profile", "--steam", "--var", "--anti-cheat-off"];
             opts.extend_from_slice(GAME_OPTS);
             let a = Args::parse(argv, &opts, &["--json", "--vars-stdin", "--dry-run"])?;
             let game = game_target(&a)?;
@@ -554,8 +593,9 @@ fn run(argv: &[String]) -> Result<Output, LauncherError> {
                 .map(gl::SteamCommand::native)
                 .or_else(gl::find_steam_command);
             // The command line holds no catalogue: no markers, as `plan` and `install` here.
-            // The folder signatures, kernel drivers and VAC are checked all the same.
-            let markers = gl::EngineSet::empty();
+            // The folder signatures, kernel drivers and VAC are checked all the same; only the
+            // `--anti-cheat-off` rows the caller vouches for are given.
+            let markers = anti_cheat_off(&a)?;
             let plan = gl::prepare_launch(
                 Path::new(a.need("--profile")?),
                 &game,

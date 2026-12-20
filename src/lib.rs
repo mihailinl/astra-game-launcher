@@ -73,8 +73,8 @@ pub use detect::{
 };
 pub use digest::toml_newlines;
 pub use engines::{
-    AntiCheatMarker, AntiCheatMarkerKind, Descriptor, EngineCode, EngineSet, Moderation, Origin,
-    Skipped, is_reserved_code, is_valid_engine_code,
+    AntiCheatMarker, AntiCheatMarkerKind, AntiCheatOff, Descriptor, EngineCode, EngineSet,
+    Moderation, Origin, Skipped, is_reserved_code, is_valid_engine_code,
 };
 pub use error::{LauncherError, Result, codes};
 #[cfg(feature = "cli")]
