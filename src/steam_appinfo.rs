@@ -304,10 +304,18 @@ pub fn valve_anti_cheat_of(
     appids: &[u32],
 ) -> std::collections::BTreeMap<u32, bool> {
     let wanted: std::collections::BTreeSet<u32> = appids.iter().copied().collect();
-    read_apps(appinfo_path, &wanted)
-        .into_iter()
-        .filter_map(|(id, app)| vac_of(&app).map(|v| (id, v)))
-        .collect()
+    let flags = |apps: std::collections::BTreeMap<u32, Kv>| {
+        apps.into_iter()
+            .filter_map(|(id, app)| vac_of(&app).map(|v| (id, v)))
+    };
+    let mut out: std::collections::BTreeMap<u32, bool> =
+        flags(read_apps(appinfo_path, &wanted)).collect();
+    // Both catalogues there: a client from before the shards ran again and its file may be the
+    // newer one. It may refuse, never clear.
+    if has_shards(appinfo_path) {
+        out.extend(flags(read_single(appinfo_path, &wanted)).filter(|(_, vac)| *vac));
+    }
+    out
 }
 
 /// The store categories Steam lists for `appid` (`appinfo/common/category`'s `category_<id>`
@@ -647,15 +655,12 @@ fn read_apps(
     path: &Path,
     wanted: &std::collections::BTreeSet<u32>,
 ) -> std::collections::BTreeMap<u32, Kv> {
-    let mut out = std::collections::BTreeMap::new();
     if !has_shards(path) {
-        if let Some(blobs) = read_blobs(path, wanted) {
-            parse_blobs(blobs, &mut out);
-        }
-        return out;
+        return read_single(path, wanted);
     }
+    let mut out = std::collections::BTreeMap::new();
     // The shards: only those the wanted apps are in, and a corrupt one costs its own apps alone. A
-    // single file left beside them is older than they are and is not asked, not even for those.
+    // single file beside them is not asked, not even for those (but see [`valve_anti_cheat_of`]).
     let mut by_shard = std::collections::BTreeMap::<u32, std::collections::BTreeSet<u32>>::new();
     for id in wanted {
         by_shard.entry(shard_of(*id)).or_default().insert(*id);
@@ -664,6 +669,18 @@ fn read_apps(
         if let Some(blobs) = shard_path(path, n).and_then(|p| read_shard(&p, n, &wanted)) {
             parse_blobs(blobs, &mut out);
         }
+    }
+    out
+}
+
+/// [`read_apps`] from the single file (v28, v29) alone.
+fn read_single(
+    path: &Path,
+    wanted: &std::collections::BTreeSet<u32>,
+) -> std::collections::BTreeMap<u32, Kv> {
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(blobs) = read_blobs(path, wanted) {
+        parse_blobs(blobs, &mut out);
     }
     out
 }
@@ -739,10 +756,11 @@ fn read_shard(path: &Path, n: u32, wanted: &std::collections::BTreeSet<u32>) -> 
     }
     let mut blobs = Vec::new();
     for (id, (offset, size)) in places {
-        let body = size.checked_sub(SHA1_BYTES)?;
-        if body > MAX_APP_BYTES || u64::from(offset) + u64::from(size) > u64::from(data_bytes) {
+        let Some(body) = size.checked_sub(SHA1_BYTES).filter(|b| {
+            *b <= MAX_APP_BYTES && u64::from(offset) + u64::from(size) <= u64::from(data_bytes)
+        }) else {
             continue;
-        }
+        };
         let mut sha1 = [0u8; SHA1_BYTES as usize];
         let mut blob = vec![0u8; body as usize];
         r.seek(SeekFrom::Start(data_at + u64::from(offset))).ok()?;

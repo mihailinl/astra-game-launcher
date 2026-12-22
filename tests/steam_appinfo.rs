@@ -789,6 +789,15 @@ fn the_shards_answer_and_a_damaged_one_never_says_no() {
     std::fs::write(&path, file(V29, &[clear(CS2), clear(VAC)]).0).unwrap();
     assert_eq!(valve_anti_cheat(&path, CS2), Some(true));
     assert_eq!(valve_anti_cheat(&path, VAC), None, "in no shard");
+    // The other way round, a client from before the shards ran again: its file may refuse.
+    std::fs::write(&path, vac_file(V29)).unwrap();
+    assert_eq!(
+        valve_anti_cheat(&path, VAC),
+        Some(true),
+        "flagged by either"
+    );
+    assert_eq!(valve_anti_cheat(&path, VALHEIM), Some(false));
+    std::fs::write(&path, file(V29, &[clear(CS2), clear(VAC)]).0).unwrap();
 
     let shard_file = |id| {
         let name = format!("appinfo_{}.vdf", shard(id));
@@ -841,6 +850,19 @@ fn the_shards_answer_and_a_damaged_one_never_says_no() {
     seal(&mut twice);
     std::fs::write(&vac, &twice).unwrap();
     assert_eq!(valve_anti_cheat(&path, CS2), None, "named twice");
+    // One app whose size cannot hold a digest costs itself, not the shard's other apps.
+    let mut short = whole.clone();
+    let other = 80u32; // in the same shard
+    let mut lone = record.clone();
+    lone[..4].copy_from_slice(&other.to_le_bytes());
+    lone[8..12].copy_from_slice(&3u32.to_le_bytes());
+    short.splice(44..44, lone);
+    short[16..20].copy_from_slice(&2u32.to_le_bytes());
+    short[20..24].copy_from_slice(&(2 * record.len() as u32).to_le_bytes());
+    seal(&mut short);
+    std::fs::write(&vac, &short).unwrap();
+    let both = valve_anti_cheat_of(&path, &[CS2, other]);
+    assert_eq!(both, [(CS2, true)].into(), "{other} is too short");
     // Another shard's bytes under this name, then no such file at all.
     std::fs::copy(shard_file(VALHEIM), &vac).unwrap();
     assert_eq!(valve_anti_cheat(&path, CS2), None);
