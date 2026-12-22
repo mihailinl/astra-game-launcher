@@ -34,6 +34,22 @@
 //! a u32 index into the string table in v29. Types: `0x00` nested (closed by `0x08`), `0x01`
 //! string, `0x02` int32, `0x03` float32, `0x04` pointer, `0x05` UTF-16 string, `0x06` colour,
 //! `0x07` uint64, `0x0A` int64; `0x08` (and `0x0B`) end the current object.
+//!
+//! **v42 (`0x0756442A`, the Steam client of November 2026) is 256 files**, `appcache/appinfo/
+//! appinfo_00.vdf` … `appinfo_ff.vdf`: Steam reads an `appinfo.vdf` it still finds, writes the
+//! shards and deletes it. Every function here takes the path of `appinfo.vdf` and reads the shards
+//! beside it when that file is gone ([`appinfo_in`] says whether a Steam install has either). An
+//! app is in the shard its id hashes to ([`shard_of`]). The layout is SteamDatabase/SteamAppInfo's,
+//! checked against a real client's 256 files (2881 apps, 2026-12-22):
+//!
+//! ```text
+//! header   u32 magic, u32 universe, u32 shard, u32 shard count, u32 apps, u32 index bytes,
+//!          u32 strings, u32 string table bytes, u32 data bytes, u32 index crc, u32 header crc
+//! index    per app: u32 appid, u32 offset in the data, u32 size there, u32 bytes that follow,
+//!          then those bytes (change number, dates, a digest of Steam's own fields: not read)
+//! strings  NUL-terminated, no count before them
+//! data     per app: [20] sha1 of the binary data, binary KeyValues as v29's (size - 20 bytes)
+//! ```
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
@@ -41,9 +57,17 @@ use std::path::{Path, PathBuf};
 
 const MAGIC_V28: u32 = 0x0756_4428;
 const MAGIC_V29: u32 = 0x0756_4429;
+const MAGIC_V42: u32 = 0x0756_442A;
+/// v42's files, and the bytes of a shard's header.
+const SHARDS: u32 = 256;
+const SHARD_HEADER: u64 = 11 * 4;
+/// One shard's index. A real one is under 10 KB.
+const MAX_INDEX_BYTES: u32 = 16 << 20;
 
 /// Bytes between an app's size field and its KeyValues.
 const APP_HEADER: u32 = 4 + 4 + 8 + 20 + 4 + 20;
+/// The digest before an app's KeyValues in a v42 shard, counted in the app's size there.
+const SHA1_BYTES: u32 = 20;
 /// One app's KeyValues. The largest real ones are a few hundred KB.
 const MAX_APP_BYTES: u32 = 16 << 20;
 /// The v29 string table, all of it. A real one holds a few thousand keys.
@@ -57,8 +81,20 @@ const LAUNCH_PATH: &[&str] = &["appinfo", "config", "launch"];
 const CATEGORY_PATH: &[&str] = &["appinfo", "common", "category"];
 /// A category's key below [`CATEGORY_PATH`], before its id.
 const CATEGORY_KEY: &str = "category_";
+/// What Steam calls an app: `Game`, `Demo`, `Application`, `Tool`, `Config`, `Music`, …
+const TYPE_PATH: &[&str] = &["appinfo", "common", "type"];
+/// An app's store genres: numbered keys, each valued with a genre's id.
+const GENRE_PATH: &[&str] = &["appinfo", "common", "genres"];
 /// The subtrees of an app that are kept; everything else is walked over.
-const KEPT: &[&[&str]] = &[LAUNCH_PATH, CATEGORY_PATH];
+const KEPT: &[&[&str]] = &[LAUNCH_PATH, CATEGORY_PATH, TYPE_PATH, GENRE_PATH];
+/// The types ([`TYPE_PATH`]) a person plays.
+const PLAYED_TYPES: &[&str] = &["game", "demo", "beta"];
+/// The store genres of SOFTWARE: Animation & Modeling, Audio Production, Design & Illustration,
+/// Photo Editing, Utilities, Video Production, Web Publishing, Game Development. Not Education
+/// (54) nor Software Training (56): a teaching game carries them.
+const SOFTWARE_GENRES: &[u32] = &[51, 52, 53, 55, 57, 58, 59, 60];
+/// Genres that say how an app is sold, not what it is: Free To Play, Early Access.
+const SALE_GENRES: &[u32] = &[37, 70];
 /// Steam's store category "Valve Anti-Cheat enabled": the launcher's VAC refusal
 /// ([`valve_anti_cheat`]). Its store name, from Steam's store API
 /// (`store.steampowered.com/api/appdetails?appids=320`, Half-Life 2: Deathmatch, 2026-10-31):
@@ -309,6 +345,47 @@ pub fn online_codes(categories: &[u32]) -> Vec<&'static str> {
         .collect()
 }
 
+/// Which of `appids` Steam says are games (`true`) or something else (`false`), in one pass. An
+/// app is no game when its type is not a played one (Blender and Wallpaper Engine are
+/// `Application`, a soundtrack is `Music`), or when it is sold as a game while every genre it has
+/// is software's (Desktop Mate: Animation & Modeling, Utilities). An app Steam has no type for is
+/// absent: NOT KNOWN, never "no game".
+pub fn games_of(appinfo_path: &Path, appids: &[u32]) -> std::collections::BTreeMap<u32, bool> {
+    let wanted: std::collections::BTreeSet<u32> = appids.iter().copied().collect();
+    read_apps(appinfo_path, &wanted)
+        .into_iter()
+        .filter_map(|(id, app)| is_game(&app).map(|game| (id, game)))
+        .collect()
+}
+
+/// [`games_of`] for one app's parsed KeyValues.
+fn is_game(app: &Kv) -> Option<bool> {
+    let common = ["appinfo", "common"]
+        .iter()
+        .try_fold(app, |kv, key| kv.get(key))?;
+    let kind = common.get("type")?.string()?.trim().to_ascii_lowercase();
+    if kind.is_empty() {
+        return None;
+    }
+    if !PLAYED_TYPES.contains(&kind.as_str()) {
+        return Some(false);
+    }
+    let mut genres = common
+        .get("genres")
+        .and_then(Kv::object)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(_, v)| match v {
+            Kv::Int(n) => u32::try_from(*n).ok(),
+            Kv::String(s) => s.trim().parse().ok(),
+            Kv::Object(_) => None,
+        })
+        .filter(|g| !SALE_GENRES.contains(g))
+        .peekable();
+    let software = genres.peek().is_some() && genres.all(|g| SOFTWARE_GENRES.contains(&g));
+    Some(!software)
+}
+
 /// One app's VAC flag from its parsed KeyValues; `None` when its categories are not there.
 fn vac_of(app: &Kv) -> Option<bool> {
     categories_of(app).map(|c| c.contains(&VAC_CATEGORY))
@@ -377,6 +454,30 @@ fn pick(app: &Kv, os: &str) -> Option<String> {
         Some(((beta_tier + kind_tier, n.is_none(), n, i), exe))
     });
     ranked.min_by_key(|(rank, _)| *rank).map(|(_, exe)| exe)
+}
+
+/// The app catalogue of the Steam install at `steam_root`, as every function here takes it: the
+/// path of its `appcache/appinfo.vdf`, when that file or the shards that replaced it are there.
+pub fn appinfo_in(steam_root: &Path) -> Option<PathBuf> {
+    let path = steam_root.join("appcache").join("appinfo.vdf");
+    (path.is_file() || shard_path(&path, 0).is_some_and(|p| p.is_file())).then_some(path)
+}
+
+/// Shard `n` of the catalogue whose single file was `appinfo_path`.
+fn shard_path(appinfo_path: &Path, n: u32) -> Option<PathBuf> {
+    let dir = appinfo_path.parent()?.join(appinfo_path.file_stem()?);
+    Some(dir.join(format!("appinfo_{n:02x}.vdf")))
+}
+
+/// The shard an app is in: the low byte of its id put through MurmurHash3's finalizer.
+fn shard_of(appid: u32) -> u32 {
+    let mut h = appid;
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    h % SHARDS
 }
 
 /// Every place Steam may live on this machine that exists, the most likely first, each folder
@@ -532,10 +633,28 @@ fn read_apps(
     wanted: &std::collections::BTreeSet<u32>,
 ) -> std::collections::BTreeMap<u32, Kv> {
     let mut out = std::collections::BTreeMap::new();
-    let Some(blobs) = read_blobs(path, wanted) else {
+    if path.is_file() {
+        if let Some(blobs) = read_blobs(path, wanted) {
+            parse_blobs(blobs, &mut out);
+        }
         return out;
-    };
-    let (blobs, table) = blobs;
+    }
+    // The shards: only those the wanted apps are in, and a corrupt one costs its own apps alone.
+    let mut by_shard = std::collections::BTreeMap::<u32, std::collections::BTreeSet<u32>>::new();
+    for id in wanted {
+        by_shard.entry(shard_of(*id)).or_default().insert(*id);
+    }
+    for (n, wanted) in by_shard {
+        if let Some(blobs) = shard_path(path, n).and_then(|p| read_shard(&p, &wanted)) {
+            parse_blobs(blobs, &mut out);
+        }
+    }
+    out
+}
+
+type Blobs = (Vec<(u32, Vec<u8>)>, Option<Table>);
+
+fn parse_blobs((blobs, table): Blobs, out: &mut std::collections::BTreeMap<u32, Kv>) {
     let keys = match &table {
         Some(t) => Keys::Table(t),
         None => Keys::Inline,
@@ -546,15 +665,69 @@ fn read_apps(
             out.insert(id, Kv::Object(obj));
         }
     }
-    out
+}
+
+/// The raw bodies of the `wanted` apps in one v42 shard, and its string table.
+fn read_shard(path: &Path, wanted: &std::collections::BTreeSet<u32>) -> Option<Blobs> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut r = BufReader::with_capacity(1 << 16, file);
+    let mut head = [0u32; 11];
+    for field in &mut head {
+        *field = read_u32(&mut r)?;
+    }
+    let [
+        magic,
+        _universe,
+        _shard,
+        _shards,
+        apps,
+        index_bytes,
+        strings,
+        table_bytes,
+        data_bytes,
+        ..,
+    ] = head;
+    let table_at = SHARD_HEADER + u64::from(index_bytes);
+    let data_at = table_at + u64::from(table_bytes);
+    if magic != MAGIC_V42 || index_bytes > MAX_INDEX_BYTES || data_at + u64::from(data_bytes) > len
+    {
+        return None;
+    }
+    let mut index = vec![0u8; index_bytes as usize];
+    r.read_exact(&mut index).ok()?;
+    let table = read_strings(&mut r, strings, u64::from(table_bytes))?;
+    let mut c = Cursor { b: &index, at: 0 };
+    let mut blobs = Vec::new();
+    for _ in 0..apps {
+        let (Some(id), Some(offset), Some(size), Some(rest)) = (c.u32(), c.u32(), c.u32(), c.u32())
+        else {
+            break;
+        };
+        if c.take(rest as usize).is_none() {
+            break;
+        }
+        let Some(body) = size.checked_sub(SHA1_BYTES) else {
+            continue;
+        };
+        if !wanted.contains(&id)
+            || body > MAX_APP_BYTES
+            || u64::from(offset) + u64::from(size) > u64::from(data_bytes)
+        {
+            continue;
+        }
+        let at = data_at + u64::from(offset) + u64::from(SHA1_BYTES);
+        let mut blob = vec![0u8; body as usize];
+        if r.seek(SeekFrom::Start(at)).is_err() || r.read_exact(&mut blob).is_err() {
+            break;
+        }
+        blobs.push((id, blob));
+    }
+    Some((blobs, Some(table)))
 }
 
 /// The raw bodies of the `wanted` apps, and the v29 string table, in one pass.
-#[allow(clippy::type_complexity)]
-fn read_blobs(
-    path: &Path,
-    wanted: &std::collections::BTreeSet<u32>,
-) -> Option<(Vec<(u32, Vec<u8>)>, Option<Table>)> {
+fn read_blobs(path: &Path, wanted: &std::collections::BTreeSet<u32>) -> Option<Blobs> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut r = BufReader::with_capacity(1 << 16, file);
@@ -615,7 +788,7 @@ fn read_blobs(
     Some((blobs, table))
 }
 
-/// The v29 string table: its bytes, and where each string starts in them.
+/// A string table (v29's, a v42 shard's): its bytes, and where each string starts in them.
 struct Table {
     raw: Vec<u8>,
     starts: Vec<u32>,
@@ -636,12 +809,17 @@ fn read_table(r: &mut BufReader<File>, at: u64, len: u64) -> Option<Table> {
     }
     r.seek(SeekFrom::Start(at)).ok()?;
     let count = read_u32(r)?;
+    read_strings(r, count, bytes - 4)
+}
+
+/// `count` NUL-terminated strings in the next `bytes` of `r`.
+fn read_strings(r: &mut BufReader<File>, count: u32, bytes: u64) -> Option<Table> {
     // Each string takes at least its NUL: a count past the bytes is a lie, refused before any
     // allocation is sized by it.
-    if count > MAX_TABLE_STRINGS || u64::from(count) > bytes - 4 {
+    if bytes > MAX_TABLE_BYTES || count > MAX_TABLE_STRINGS || u64::from(count) > bytes {
         return None;
     }
-    let mut raw = vec![0u8; (bytes - 4) as usize];
+    let mut raw = vec![0u8; bytes as usize];
     r.read_exact(&mut raw).ok()?;
     let mut starts = Vec::with_capacity(count as usize);
     let mut next = 0usize;
@@ -656,7 +834,7 @@ fn read_table(r: &mut BufReader<File>, at: u64, len: u64) -> Option<Table> {
 enum Keys<'d> {
     /// v28: each key is a NUL-terminated string.
     Inline,
-    /// v29: each key is a u32 index into the string table.
+    /// v29 and v42: each key is a u32 index into the string table.
     Table(&'d Table),
 }
 
@@ -730,6 +908,12 @@ fn object<'d>(
             return Some(out);
         }
         let key = c.key(keys)?;
+        // A path may end at a string of this object itself ([`TYPE_PATH`]).
+        let named = |key: &[u8]| {
+            paths
+                .iter()
+                .any(|p| matches!(p, [last] if key.eq_ignore_ascii_case(last.as_bytes())))
+        };
         match ty {
             T_OBJECT => {
                 if depth + 1 >= MAX_DEPTH {
@@ -752,7 +936,7 @@ fn object<'d>(
             }
             T_STRING => {
                 let s = c.cstr()?;
-                if keep_all {
+                if keep_all || named(key) {
                     out.push((text(key), Kv::String(text(s))));
                 }
             }

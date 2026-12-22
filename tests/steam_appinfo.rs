@@ -11,14 +11,15 @@ use std::path::Path;
 
 use astra_game_launcher::{
     ANTI_CHEAT_SIGNATURES, Accept, Ctx, ONLINE_CATEGORIES, Platform, VAC_CATEGORY,
-    VALVE_ANTI_CHEAT, codes, install, installed, launch_executable, launch_programs, online_codes,
-    online_game, plan_install, prepare_launch, store_categories, store_categories_of, uninstall,
-    vac_verdict, valve_anti_cheat, valve_anti_cheat_of,
+    VALVE_ANTI_CHEAT, appinfo_in, codes, games_of, install, installed, launch_executable,
+    launch_programs, online_codes, online_game, plan_install, prepare_launch, store_categories,
+    store_categories_of, uninstall, vac_verdict, valve_anti_cheat, valve_anti_cheat_of,
 };
 use common::*;
 
 const V28: u32 = 0x0756_4428;
 const V29: u32 = 0x0756_4429;
+const V42: u32 = 0x0756_442A;
 const APP: u32 = 2_527_500;
 
 /// A KeyValues value, with every type the format documents.
@@ -223,6 +224,81 @@ fn file(magic: u32, apps: &[(u32, Vec<(&'static str, V)>)]) -> (Vec<u8>, usize) 
         }
     }
     (out, app_end)
+}
+
+/// The catalogue of `steam_root` as the client of November 2026 keeps it: every app in the shard
+/// `shard` names for it, the string table and the data laid out as [`file`]'s KeyValues are.
+/// Returns the path the readers take (`appinfo.vdf`, which does not exist).
+fn shards(
+    steam_root: &Path,
+    apps: &[(u32, &'static str, Vec<(&'static str, V)>)],
+) -> std::path::PathBuf {
+    let dir = steam_root.join("appcache").join("appinfo");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 0..=0xffu32 {
+        let name = format!("{n:02x}");
+        let (mut index, mut data, mut table) = (Vec::new(), Vec::new(), Vec::new());
+        let mut count = 0u32;
+        for (id, _, kv) in apps.iter().filter(|(_, shard, _)| *shard == name) {
+            let mut e = Enc {
+                out: Vec::new(),
+                table: Some(&mut table),
+            };
+            e.object(kv);
+            let summary = [0x5A; 64];
+            for field in [
+                *id,
+                data.len() as u32,
+                20 + e.out.len() as u32,
+                summary.len() as u32,
+            ] {
+                index.extend_from_slice(&field.to_le_bytes());
+            }
+            index.extend_from_slice(&summary);
+            data.extend_from_slice(&[0xCD; 20]);
+            data.extend_from_slice(&e.out);
+            count += 1;
+        }
+        let strings: Vec<u8> = table
+            .iter()
+            .flat_map(|s: &String| s.bytes().chain([0]))
+            .collect();
+        let mut out = Vec::new();
+        for field in [
+            V42,
+            1,
+            n,
+            256,
+            count,
+            index.len() as u32,
+            table.len() as u32,
+            strings.len() as u32,
+            data.len() as u32,
+            0,
+            0,
+        ] {
+            out.extend_from_slice(&field.to_le_bytes());
+        }
+        out.extend_from_slice(&index);
+        out.extend_from_slice(&strings);
+        out.extend_from_slice(&data);
+        std::fs::write(dir.join(format!("appinfo_{name}.vdf")), out).unwrap();
+    }
+    steam_root.join("appcache").join("appinfo.vdf")
+}
+
+/// Apps and the shard a real client keeps each in (2026-12-22).
+const IN_SHARD: &[(u32, &str)] = &[
+    (730, "2e"),
+    (365670, "4c"),
+    (431960, "72"),
+    (3853440, "9f"),
+    (2527500, "bb"),
+    (892970, "d8"),
+];
+
+fn shard(appid: u32) -> &'static str {
+    IN_SHARD.iter().find(|(id, _)| *id == appid).unwrap().1
 }
 
 fn standard(magic: u32) -> (Vec<u8>, usize) {
@@ -670,6 +746,112 @@ fn valve_anti_cheat_is_category_8_and_unknown_is_never_no() {
     );
 }
 
+/// The client of November 2026 keeps 256 shards and deletes `appinfo.vdf`: the readers answer
+/// from the shards at the same path, and from the file while it is still there.
+#[test]
+fn the_shards_answer_when_the_single_file_is_gone() {
+    let steam = Tmp::new("shards");
+    assert_eq!(appinfo_in(steam.path()), None, "no catalogue at all");
+    const CS2: u32 = 730;
+    const VALHEIM: u32 = 892_970;
+    let path = shards(
+        steam.path(),
+        &[
+            (APP, shard(APP), app(APP, Some(launch_config()))),
+            (
+                CS2,
+                shard(CS2),
+                app_with_categories(CS2, vec![("category_8", Str("1"))]),
+            ),
+            (
+                VALHEIM,
+                shard(VALHEIM),
+                app_with_categories(VALHEIM, vec![("category_1", Str("1"))]),
+            ),
+        ],
+    );
+    assert_eq!(appinfo_in(steam.path()).as_deref(), Some(path.as_path()));
+    let os_entry = |os| ask(&Tmp::new("whole"), &standard(V29).0, APP, os);
+    for os in ["windows", "linux"] {
+        assert!(os_entry(os).is_some());
+        assert_eq!(launch_executable(&path, APP, os), os_entry(os), "{os}");
+    }
+    assert_eq!(
+        valve_anti_cheat_of(&path, &[CS2, VALHEIM, 10]),
+        [(CS2, true), (VALHEIM, false)].into()
+    );
+
+    // One corrupt shard costs its own apps alone, and never a panic, wherever it is cut or bent.
+    let file = steam
+        .join("appcache")
+        .join("appinfo")
+        .join(format!("appinfo_{}.vdf", shard(CS2)));
+    let whole = std::fs::read(&file).unwrap();
+    for cut in 0..whole.len() {
+        std::fs::write(&file, &whole[..cut]).unwrap();
+        assert_eq!(valve_anti_cheat(&path, CS2), None, "cut at {cut}");
+    }
+    for at in 0..whole.len() {
+        let mut bent = whole.clone();
+        bent[at] = 0xff;
+        std::fs::write(&file, &bent).unwrap();
+        let _ = valve_anti_cheat(&path, CS2);
+    }
+    assert_eq!(valve_anti_cheat(&path, VALHEIM), Some(false));
+
+    // A client that still writes the single file is the one that runs: its answer counts.
+    std::fs::write(&path, vac_file(V29)).unwrap();
+    assert_eq!(valve_anti_cheat(&path, VAC), Some(true));
+    assert_eq!(valve_anti_cheat(&path, VALHEIM), None);
+}
+
+/// What a real client says of real apps (2026-12-22): software is no game, whatever it is sold
+/// as, and an app Steam says nothing of is not known.
+#[test]
+fn software_is_no_game() {
+    let typed = |id: u32, kind: &'static str, genres: &[i32]| {
+        let genres = genres
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let key: &'static str = Box::leak(i.to_string().into_boxed_str());
+                (key, I32(*g))
+            })
+            .collect();
+        let common = vec![("type", Str(kind)), ("genres", Obj(genres))];
+        (id, vec![("appinfo", Obj(vec![("common", Obj(common))]))])
+    };
+    let dir = Tmp::new("kinds");
+    let path = dir.join("appinfo.vdf");
+    let apps = [
+        typed(892_970, "Game", &[1, 25, 23, 3]), // Valheim
+        typed(823_130, "game", &[1, 23, 37]),    // Totally Accurate Battlegrounds
+        typed(3_619_560, "Demo", &[]),           // EXTERMINATION SHIP Demo
+        typed(1_260_310, "Game", &[54, 56]),     // ASTRA-256 Assembler, a teaching game
+        typed(431_960, "Application", &[4, 23, 51, 53, 55, 57]), // Wallpaper Engine
+        typed(365_670, "Application", &[51, 53, 58]), // Blender
+        typed(3_301_060, "Game", &[37, 51, 57]), // Desktop Mate
+        typed(228_980, "Tool", &[]),             // Steamworks Common Redistributables
+        (10, vec![("appinfo", Obj(vec![("appid", I32(10))]))]),
+    ];
+    std::fs::write(&path, file(V29, &apps).0).unwrap();
+    let ids: Vec<u32> = apps.iter().map(|(id, _)| *id).chain([11]).collect();
+    assert_eq!(
+        games_of(&path, &ids),
+        [
+            (892_970, true),
+            (823_130, true),
+            (3_619_560, true),
+            (1_260_310, true),
+            (431_960, false),
+            (365_670, false),
+            (3_301_060, false),
+            (228_980, false),
+        ]
+        .into()
+    );
+}
+
 /// An online game's categories, as a hostile file may spell them: out of order, an int, a
 /// non-zero string, an object; keys that are no category (`category_08`, `category_+5`,
 /// `category_x`, past `u32`); a zero flag; and a second key for one id after the first.
@@ -924,8 +1106,8 @@ fn a_real_appinfo_reads_as_its_categories_say() {
     };
     let path = std::path::PathBuf::from(path);
     assert!(
-        path.is_file(),
-        "AGL_REAL_APPINFO names no file: {}",
+        path.is_file() || path.with_extension("").is_dir(),
+        "AGL_REAL_APPINFO names no file, nor the shards beside it: {}",
         path.display()
     );
     let ids: Vec<u32> = std::env::var("AGL_REAL_APPIDS")

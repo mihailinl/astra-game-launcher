@@ -279,10 +279,7 @@ fn detect_cmd(a: &Args) -> Result<Output, LauncherError> {
             Some(r) => vec![PathBuf::from(r)],
             None => gl::steam_roots(),
         };
-        let appinfo = roots
-            .iter()
-            .map(|r| r.join("appcache").join("appinfo.vdf"))
-            .find(|p| p.is_file());
+        let appinfo = roots.iter().find_map(|r| gl::appinfo_in(r));
         // On Linux a game with a Proton prefix runs its Windows build.
         let proton = gl::proton_prefix_for(&dir, id).is_some_and(|p| p.is_dir());
         let oses: &[&str] = if cfg!(windows) {
