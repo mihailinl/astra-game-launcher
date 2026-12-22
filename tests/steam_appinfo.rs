@@ -11,14 +11,16 @@ use std::path::Path;
 
 use astra_game_launcher::{
     ANTI_CHEAT_SIGNATURES, Accept, Ctx, ONLINE_CATEGORIES, Platform, VAC_CATEGORY,
-    VALVE_ANTI_CHEAT, codes, install, installed, launch_executable, launch_programs, online_codes,
-    online_game, plan_install, prepare_launch, store_categories, store_categories_of, uninstall,
-    vac_verdict, valve_anti_cheat, valve_anti_cheat_of,
+    VALVE_ANTI_CHEAT, appinfo_in, codes, games_of, install, installed, launch_executable,
+    launch_programs, online_codes, online_game, plan_install, prepare_launch, store_categories,
+    store_categories_of, uninstall, vac_verdict, valve_anti_cheat, valve_anti_cheat_of,
 };
 use common::*;
+use sha2::Digest;
 
 const V28: u32 = 0x0756_4428;
 const V29: u32 = 0x0756_4429;
+const V42: u32 = 0x0756_442A;
 const APP: u32 = 2_527_500;
 
 /// A KeyValues value, with every type the format documents.
@@ -223,6 +225,82 @@ fn file(magic: u32, apps: &[(u32, Vec<(&'static str, V)>)]) -> (Vec<u8>, usize) 
         }
     }
     (out, app_end)
+}
+
+/// The catalogue of `steam_root` as the client of November 2026 keeps it: every app in the shard
+/// `shard` names for it, the string table and the data laid out as [`file`]'s KeyValues are.
+/// Returns the path the readers take (`appinfo.vdf`, which does not exist).
+#[allow(clippy::type_complexity)]
+fn shards(
+    steam_root: &Path,
+    apps: &[(u32, &'static str, Vec<(&'static str, V)>)],
+) -> std::path::PathBuf {
+    let dir = steam_root.join("appcache").join("appinfo");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in 0..=0xffu32 {
+        let name = format!("{n:02x}");
+        let (mut index, mut data, mut table) = (Vec::new(), Vec::new(), Vec::new());
+        let mut count = 0u32;
+        for (id, _, kv) in apps.iter().filter(|(_, shard, _)| *shard == name) {
+            let mut e = Enc {
+                out: Vec::new(),
+                table: Some(&mut table),
+            };
+            e.object(kv);
+            let summary = [0x5A; 64];
+            for field in [
+                *id,
+                data.len() as u32,
+                20 + e.out.len() as u32,
+                summary.len() as u32,
+            ] {
+                index.extend_from_slice(&field.to_le_bytes());
+            }
+            index.extend_from_slice(&summary);
+            data.extend_from_slice(&sha1::Sha1::digest(&e.out));
+            data.extend_from_slice(&e.out);
+            count += 1;
+        }
+        let strings: Vec<u8> = table
+            .iter()
+            .flat_map(|s: &String| s.bytes().chain([0]))
+            .collect();
+        let mut out = Vec::new();
+        for field in [
+            V42,
+            1,
+            n,
+            256,
+            count,
+            index.len() as u32,
+            table.len() as u32,
+            strings.len() as u32,
+            data.len() as u32,
+            crc32fast::hash(&[index.clone(), strings.clone()].concat()),
+        ] {
+            out.extend_from_slice(&field.to_le_bytes());
+        }
+        out.extend_from_slice(&crc32fast::hash(&out).to_le_bytes());
+        out.extend_from_slice(&index);
+        out.extend_from_slice(&strings);
+        out.extend_from_slice(&data);
+        std::fs::write(dir.join(format!("appinfo_{name}.vdf")), out).unwrap();
+    }
+    steam_root.join("appcache").join("appinfo.vdf")
+}
+
+/// Apps and the shard a real client keeps each in (2026-12-22).
+const IN_SHARD: &[(u32, &str)] = &[
+    (730, "2e"),
+    (365670, "4c"),
+    (431960, "72"),
+    (3853440, "9f"),
+    (2527500, "bb"),
+    (892970, "d8"),
+];
+
+fn shard(appid: u32) -> &'static str {
+    IN_SHARD.iter().find(|(id, _)| *id == appid).unwrap().1
 }
 
 fn standard(magic: u32) -> (Vec<u8>, usize) {
@@ -670,6 +748,225 @@ fn valve_anti_cheat_is_category_8_and_unknown_is_never_no() {
     );
 }
 
+/// The client of November 2026 keeps 256 shards and deletes `appinfo.vdf`: the readers answer
+/// from the shards at the same path. A shard that is cut, damaged, half-written or gone leaves its
+/// own apps NOT KNOWN: never "no VAC", whatever an older single file beside them still says.
+#[test]
+fn the_shards_answer_and_a_damaged_one_never_says_no() {
+    let steam = Tmp::new("shards");
+    assert_eq!(appinfo_in(steam.path()), None, "no catalogue at all");
+    const CS2: u32 = 730;
+    const VALHEIM: u32 = 892_970;
+    let path = shards(
+        steam.path(),
+        &[
+            (APP, shard(APP), app(APP, Some(launch_config()))),
+            (
+                CS2,
+                shard(CS2),
+                app_with_categories(CS2, vec![("category_8", Str("1"))]),
+            ),
+            (
+                VALHEIM,
+                shard(VALHEIM),
+                app_with_categories(VALHEIM, vec![("category_1", Str("1"))]),
+            ),
+        ],
+    );
+    assert_eq!(appinfo_in(steam.path()).as_deref(), Some(path.as_path()));
+    let os_entry = |os| ask(&Tmp::new("whole"), &standard(V29).0, APP, os);
+    for os in ["windows", "linux"] {
+        assert!(os_entry(os).is_some());
+        assert_eq!(launch_executable(&path, APP, os), os_entry(os), "{os}");
+    }
+    assert_eq!(
+        valve_anti_cheat_of(&path, &[CS2, VALHEIM, 10]),
+        [(CS2, true), (VALHEIM, false)].into()
+    );
+
+    // An older single file beside the shards, which says the VAC game has none: not asked.
+    let clear = |id| (id, app_with_categories(id, vec![("category_1", Str("1"))]));
+    std::fs::write(&path, file(V29, &[clear(CS2), clear(VAC)]).0).unwrap();
+    assert_eq!(valve_anti_cheat(&path, CS2), Some(true));
+    assert_eq!(valve_anti_cheat(&path, VAC), None, "in no shard");
+    // The other way round, a client from before the shards ran again: its file may refuse.
+    std::fs::write(&path, vac_file(V29)).unwrap();
+    assert_eq!(
+        valve_anti_cheat(&path, VAC),
+        Some(true),
+        "flagged by either"
+    );
+    assert_eq!(valve_anti_cheat(&path, VALHEIM), Some(false));
+    std::fs::write(&path, file(V29, &[clear(CS2), clear(VAC)]).0).unwrap();
+
+    let shard_file = |id| {
+        let name = format!("appinfo_{}.vdf", shard(id));
+        steam.join("appcache").join("appinfo").join(name)
+    };
+    let vac = shard_file(CS2);
+    let whole = std::fs::read(&vac).unwrap();
+    for cut in 0..whole.len() {
+        std::fs::write(&vac, &whole[..cut]).unwrap();
+        assert_eq!(valve_anti_cheat(&path, CS2), None, "cut at {cut}");
+        // Steam has made the file its new size and not written the rest yet.
+        let mut half = whole.clone();
+        half[cut..].fill(0);
+        if half != whole {
+            std::fs::write(&vac, &half).unwrap();
+            assert_ne!(valve_anti_cheat(&path, CS2), Some(false), "half at {cut}");
+        }
+    }
+    for at in 0..whole.len() {
+        for bits in [0x01, 0x80, 0xff] {
+            let mut bent = whole.clone();
+            bent[at] ^= bits;
+            std::fs::write(&vac, &bent).unwrap();
+            assert_eq!(valve_anti_cheat(&path, CS2), None, "{bits:#x} at {at}");
+        }
+    }
+    // The same damage with the checksums over it made right again: the app's own digest is what
+    // refuses it, and an index that names the app twice is refused whole.
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let seal = |b: &mut Vec<u8>| {
+        let end = 44 + (u32_at(b, 20) + u32_at(b, 28)) as usize;
+        let crc = crc32fast::hash(&b[44..end]);
+        b[36..40].copy_from_slice(&crc.to_le_bytes());
+        let crc = crc32fast::hash(&b[..40]);
+        b[40..44].copy_from_slice(&crc.to_le_bytes());
+    };
+    let data_at = 44 + (u32_at(&whole, 20) + u32_at(&whole, 28)) as usize;
+    for at in data_at..whole.len() {
+        let mut bent = whole.clone();
+        bent[at] ^= 0x01;
+        seal(&mut bent);
+        std::fs::write(&vac, &bent).unwrap();
+        assert_eq!(valve_anti_cheat(&path, CS2), None, "digest, at {at}");
+    }
+    let record = whole[44..44 + u32_at(&whole, 20) as usize].to_vec();
+    let mut twice = whole.clone();
+    twice.splice(44..44, record.iter().copied());
+    twice[16..20].copy_from_slice(&2u32.to_le_bytes());
+    twice[20..24].copy_from_slice(&(2 * record.len() as u32).to_le_bytes());
+    seal(&mut twice);
+    std::fs::write(&vac, &twice).unwrap();
+    assert_eq!(valve_anti_cheat(&path, CS2), None, "named twice");
+    // One app whose size cannot hold a digest costs itself, not the shard's other apps.
+    let mut short = whole.clone();
+    let other = 80u32; // in the same shard
+    let mut lone = record.clone();
+    lone[..4].copy_from_slice(&other.to_le_bytes());
+    lone[8..12].copy_from_slice(&3u32.to_le_bytes());
+    short.splice(44..44, lone);
+    short[16..20].copy_from_slice(&2u32.to_le_bytes());
+    short[20..24].copy_from_slice(&(2 * record.len() as u32).to_le_bytes());
+    seal(&mut short);
+    std::fs::write(&vac, &short).unwrap();
+    let both = valve_anti_cheat_of(&path, &[CS2, other]);
+    assert_eq!(both, [(CS2, true)].into(), "{other} is too short");
+    // Another shard's bytes under this name, then no such file at all.
+    std::fs::copy(shard_file(VALHEIM), &vac).unwrap();
+    assert_eq!(valve_anti_cheat(&path, CS2), None);
+    std::fs::remove_file(&vac).unwrap();
+    assert_eq!(valve_anti_cheat(&path, CS2), None);
+    assert_eq!(
+        valve_anti_cheat(&path, VALHEIM),
+        Some(false),
+        "its own shard is whole"
+    );
+    std::fs::write(&vac, &whole).unwrap();
+    assert_eq!(valve_anti_cheat(&path, CS2), Some(true));
+
+    // A client before the shards: the single file answers.
+    std::fs::remove_dir_all(steam.join("appcache").join("appinfo")).unwrap();
+    std::fs::write(&path, vac_file(V29)).unwrap();
+    assert_eq!(appinfo_in(steam.path()).as_deref(), Some(path.as_path()));
+    assert_eq!(valve_anti_cheat(&path, VAC), Some(true));
+}
+
+/// Steam rewrites its catalogue while it runs: whatever moment a read falls on, the VAC game is
+/// flagged or not known.
+#[test]
+fn a_catalogue_rewritten_while_it_is_read_never_says_no() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const CS2: u32 = 730;
+    let steam = Tmp::new("rewritten");
+    let vac = || app_with_categories(CS2, vec![("category_8", Str("1"))]);
+    let path = shards(steam.path(), &[(CS2, shard(CS2), vac())]);
+    let name = format!("appinfo_{}.vdf", shard(CS2));
+    let file = steam.join("appcache").join("appinfo").join(name);
+    let whole = std::fs::read(&file).unwrap();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            use std::io::Write;
+            while !done.load(Ordering::Relaxed) {
+                // In place, in pieces, as a writer that takes no care would.
+                let mut f = std::fs::File::create(&file).unwrap();
+                for piece in whole.chunks(17) {
+                    f.write_all(piece).unwrap();
+                }
+            }
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < until {
+            let said = valve_anti_cheat(&path, CS2);
+            if said == Some(false) {
+                done.store(true, Ordering::Relaxed);
+                panic!("a VAC game read as clear");
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(valve_anti_cheat(&path, CS2), Some(true), "and it settles");
+}
+
+/// What a real client says of real apps (2026-12-22): software is no game, whatever it is sold
+/// as, and an app Steam says nothing of is not known.
+#[test]
+fn software_is_no_game() {
+    let typed = |id: u32, kind: &'static str, genres: &[i32]| {
+        let genres = genres
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let key: &'static str = Box::leak(i.to_string().into_boxed_str());
+                (key, I32(*g))
+            })
+            .collect();
+        let common = vec![("type", Str(kind)), ("genres", Obj(genres))];
+        (id, vec![("appinfo", Obj(vec![("common", Obj(common))]))])
+    };
+    let dir = Tmp::new("kinds");
+    let path = dir.join("appinfo.vdf");
+    let apps = [
+        typed(892_970, "Game", &[1, 25, 23, 3]), // Valheim
+        typed(823_130, "game", &[1, 23, 37]),    // Totally Accurate Battlegrounds
+        typed(3_619_560, "Demo", &[]),           // EXTERMINATION SHIP Demo
+        typed(1_260_310, "Game", &[54, 56]),     // ASTRA-256 Assembler, a teaching game
+        typed(431_960, "Application", &[4, 23, 51, 53, 55, 57]), // Wallpaper Engine
+        typed(365_670, "Application", &[51, 53, 58]), // Blender
+        typed(3_301_060, "Game", &[37, 51, 57]), // Desktop Mate
+        typed(228_980, "Tool", &[]),             // Steamworks Common Redistributables
+        (10, vec![("appinfo", Obj(vec![("appid", I32(10))]))]),
+    ];
+    std::fs::write(&path, file(V29, &apps).0).unwrap();
+    let ids: Vec<u32> = apps.iter().map(|(id, _)| *id).chain([11]).collect();
+    assert_eq!(
+        games_of(&path, &ids),
+        [
+            (892_970, true),
+            (823_130, true),
+            (3_619_560, true),
+            (1_260_310, true),
+            (431_960, false),
+            (365_670, false),
+            (3_301_060, false),
+            (228_980, false),
+        ]
+        .into()
+    );
+}
+
 /// An online game's categories, as a hostile file may spell them: out of order, an int, a
 /// non-zero string, an object; keys that are no category (`category_08`, `category_+5`,
 /// `category_x`, past `u32`); a zero flag; and a second key for one id after the first.
@@ -924,8 +1221,8 @@ fn a_real_appinfo_reads_as_its_categories_say() {
     };
     let path = std::path::PathBuf::from(path);
     assert!(
-        path.is_file(),
-        "AGL_REAL_APPINFO names no file: {}",
+        path.is_file() || path.with_extension("").is_dir(),
+        "AGL_REAL_APPINFO names no file, nor the shards beside it: {}",
         path.display()
     );
     let ids: Vec<u32> = std::env::var("AGL_REAL_APPIDS")

@@ -43,6 +43,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["unbounded_depth"] }
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 sha2 = "0.10"
+# The digest Steam keeps with each app of its catalogue (`steam_appinfo`). In Astra's tree already.
+sha1 = "0.10"
 hex = "0.4"
 # 9.2, not 8: zip < 9.0.5 is the "zip cloaking" advisory. zip 9 does not refuse a cloaked archive
 # on its own (`by_index` reads the central directory): `zip_consistency` does, before anything is

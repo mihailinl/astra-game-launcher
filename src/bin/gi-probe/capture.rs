@@ -39,7 +39,8 @@ use std::path::{Path, PathBuf};
 use astra_game_launcher::engines::BUILTIN;
 use astra_game_launcher::engines::descriptor::PASS_B_PROGRAM_EXTS;
 use astra_game_launcher::{
-    detect_with, is_valid_engine_code, launch_executable, proton_prefix_for, steam_roots,
+    appinfo_in, detect_with, is_valid_engine_code, launch_executable, proton_prefix_for,
+    steam_roots,
 };
 use serde_json::{Value, json};
 
@@ -407,10 +408,7 @@ impl Lister<'_> {
 /// first Steam root's `appcache/appinfo.vdf`, the launch entry for the OS the game runs as (on
 /// Linux, Windows first when the game has a Proton prefix), the first one the rules take.
 fn steam_hint(root: &Path, appid: u32) -> Option<String> {
-    let appinfo = steam_roots()
-        .into_iter()
-        .map(|r| r.join("appcache").join("appinfo.vdf"))
-        .find(|p| p.is_file())?;
+    let appinfo = steam_roots().iter().find_map(|r| appinfo_in(r))?;
     let proton = proton_prefix_for(root, appid).is_some_and(|p| p.is_dir());
     let oses: &[&str] = if cfg!(windows) {
         &["windows"]
