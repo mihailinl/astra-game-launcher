@@ -38,13 +38,16 @@
 //! **v42 (`0x0756442A`, the Steam client of November 2026) is 256 files**, `appcache/appinfo/
 //! appinfo_00.vdf` … `appinfo_ff.vdf`: Steam reads an `appinfo.vdf` it still finds, writes the
 //! shards and deletes it. Every function here takes the path of `appinfo.vdf` and reads the shards
-//! beside it when that file is gone ([`appinfo_in`] says whether a Steam install has either). An
-//! app is in the shard its id hashes to ([`shard_of`]). The layout is SteamDatabase/SteamAppInfo's,
-//! checked against a real client's 256 files (2881 apps, 2026-12-22):
+//! beside it; the single file answers only where there are none ([`appinfo_in`] says whether a
+//! Steam install has either). An app is in the shard its id hashes to ([`shard_of`]). Steam writes
+//! them while it runs, so every checksum is compared: a damaged or half-written shard, or an app
+//! whose digest does not match, is NOT KNOWN, never an answer. The layout is
+//! SteamDatabase/SteamAppInfo's, checked against a real client's 256 files (2026-12-22):
 //!
 //! ```text
 //! header   u32 magic, u32 universe, u32 shard, u32 shard count, u32 apps, u32 index bytes,
-//!          u32 strings, u32 string table bytes, u32 data bytes, u32 index crc, u32 header crc
+//!          u32 strings, u32 string table bytes, u32 data bytes, u32 crc32 of the index and the
+//!          strings, u32 crc32 of the header before it
 //! index    per app: u32 appid, u32 offset in the data, u32 size there, u32 bytes that follow,
 //!          then those bytes (change number, dates, a digest of Steam's own fields: not read)
 //! strings  NUL-terminated, no count before them
@@ -55,12 +58,14 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use sha2::Digest;
+
 const MAGIC_V28: u32 = 0x0756_4428;
 const MAGIC_V29: u32 = 0x0756_4429;
 const MAGIC_V42: u32 = 0x0756_442A;
 /// v42's files, and the bytes of a shard's header.
 const SHARDS: u32 = 256;
-const SHARD_HEADER: u64 = 11 * 4;
+const SHARD_HEADER: usize = 11 * 4;
 /// One shard's index. A real one is under 10 KB.
 const MAX_INDEX_BYTES: u32 = 16 << 20;
 
@@ -460,13 +465,23 @@ fn pick(app: &Kv, os: &str) -> Option<String> {
 /// path of its `appcache/appinfo.vdf`, when that file or the shards that replaced it are there.
 pub fn appinfo_in(steam_root: &Path) -> Option<PathBuf> {
     let path = steam_root.join("appcache").join("appinfo.vdf");
-    (path.is_file() || shard_path(&path, 0).is_some_and(|p| p.is_file())).then_some(path)
+    (path.is_file() || has_shards(&path)).then_some(path)
+}
+
+/// Whether the shards' folder is beside `appinfo_path`: the catalogue is then the shards, and one
+/// that is not there is not known.
+fn has_shards(appinfo_path: &Path) -> bool {
+    shard_dir(appinfo_path).is_some_and(|dir| dir.is_dir())
+}
+
+/// The folder of the shards that replaced the single file `appinfo_path`.
+fn shard_dir(appinfo_path: &Path) -> Option<PathBuf> {
+    Some(appinfo_path.parent()?.join(appinfo_path.file_stem()?))
 }
 
 /// Shard `n` of the catalogue whose single file was `appinfo_path`.
 fn shard_path(appinfo_path: &Path, n: u32) -> Option<PathBuf> {
-    let dir = appinfo_path.parent()?.join(appinfo_path.file_stem()?);
-    Some(dir.join(format!("appinfo_{n:02x}.vdf")))
+    Some(shard_dir(appinfo_path)?.join(format!("appinfo_{n:02x}.vdf")))
 }
 
 /// The shard an app is in: the low byte of its id put through MurmurHash3's finalizer.
@@ -633,19 +648,20 @@ fn read_apps(
     wanted: &std::collections::BTreeSet<u32>,
 ) -> std::collections::BTreeMap<u32, Kv> {
     let mut out = std::collections::BTreeMap::new();
-    if path.is_file() {
+    if !has_shards(path) {
         if let Some(blobs) = read_blobs(path, wanted) {
             parse_blobs(blobs, &mut out);
         }
         return out;
     }
-    // The shards: only those the wanted apps are in, and a corrupt one costs its own apps alone.
+    // The shards: only those the wanted apps are in, and a corrupt one costs its own apps alone. A
+    // single file left beside them is older than they are and is not asked, not even for those.
     let mut by_shard = std::collections::BTreeMap::<u32, std::collections::BTreeSet<u32>>::new();
     for id in wanted {
         by_shard.entry(shard_of(*id)).or_default().insert(*id);
     }
     for (n, wanted) in by_shard {
-        if let Some(blobs) = shard_path(path, n).and_then(|p| read_shard(&p, &wanted)) {
+        if let Some(blobs) = shard_path(path, n).and_then(|p| read_shard(&p, n, &wanted)) {
             parse_blobs(blobs, &mut out);
         }
     }
@@ -667,61 +683,74 @@ fn parse_blobs((blobs, table): Blobs, out: &mut std::collections::BTreeMap<u32, 
     }
 }
 
-/// The raw bodies of the `wanted` apps in one v42 shard, and its string table.
-fn read_shard(path: &Path, wanted: &std::collections::BTreeSet<u32>) -> Option<Blobs> {
+/// The raw bodies of the `wanted` apps in v42 shard `n`, and its string table. `None` when its
+/// header, index or strings are not what their checksums say; an app whose body is not is left out.
+fn read_shard(path: &Path, n: u32, wanted: &std::collections::BTreeSet<u32>) -> Option<Blobs> {
     let file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut r = BufReader::with_capacity(1 << 16, file);
-    let mut head = [0u32; 11];
-    for field in &mut head {
-        *field = read_u32(&mut r)?;
-    }
+    let mut header = [0u8; SHARD_HEADER];
+    r.read_exact(&mut header).ok()?;
+    let mut fields = header
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let head: [u32; SHARD_HEADER / 4] = std::array::from_fn(|_| fields.next().unwrap_or(0));
     let [
         magic,
         _universe,
-        _shard,
-        _shards,
+        shard,
+        shards,
         apps,
         index_bytes,
         strings,
         table_bytes,
         data_bytes,
-        ..,
+        index_crc,
+        header_crc,
     ] = head;
-    let table_at = SHARD_HEADER + u64::from(index_bytes);
-    let data_at = table_at + u64::from(table_bytes);
-    if magic != MAGIC_V42 || index_bytes > MAX_INDEX_BYTES || data_at + u64::from(data_bytes) > len
+    if magic != MAGIC_V42
+        || header_crc != crc32fast::hash(&header[..SHARD_HEADER - 4])
+        || (shard, shards) != (n, SHARDS)
+        || index_bytes > MAX_INDEX_BYTES
+        || u64::from(table_bytes) > MAX_TABLE_BYTES
     {
         return None;
     }
-    let mut index = vec![0u8; index_bytes as usize];
+    let data_at = SHARD_HEADER as u64 + u64::from(index_bytes) + u64::from(table_bytes);
+    if data_at + u64::from(data_bytes) > len {
+        return None;
+    }
+    let mut index = vec![0u8; index_bytes as usize + table_bytes as usize];
     r.read_exact(&mut index).ok()?;
-    let table = read_strings(&mut r, strings, u64::from(table_bytes))?;
+    if index_crc != crc32fast::hash(&index) {
+        return None;
+    }
+    let table = strings_of(index.split_off(index_bytes as usize), strings)?;
+    // Where each wanted app is. Steam names an app once: a shard that names one twice is not
+    // Steam's, and which of the two to believe is not known.
     let mut c = Cursor { b: &index, at: 0 };
-    let mut blobs = Vec::new();
+    let mut places = std::collections::BTreeMap::new();
     for _ in 0..apps {
-        let (Some(id), Some(offset), Some(size), Some(rest)) = (c.u32(), c.u32(), c.u32(), c.u32())
-        else {
-            break;
-        };
-        if c.take(rest as usize).is_none() {
-            break;
+        let (id, offset, size, rest) = (c.u32()?, c.u32()?, c.u32()?, c.u32()?);
+        c.take(rest as usize)?;
+        if wanted.contains(&id) && places.insert(id, (offset, size)).is_some() {
+            return None;
         }
-        let Some(body) = size.checked_sub(SHA1_BYTES) else {
-            continue;
-        };
-        if !wanted.contains(&id)
-            || body > MAX_APP_BYTES
-            || u64::from(offset) + u64::from(size) > u64::from(data_bytes)
-        {
+    }
+    let mut blobs = Vec::new();
+    for (id, (offset, size)) in places {
+        let body = size.checked_sub(SHA1_BYTES)?;
+        if body > MAX_APP_BYTES || u64::from(offset) + u64::from(size) > u64::from(data_bytes) {
             continue;
         }
-        let at = data_at + u64::from(offset) + u64::from(SHA1_BYTES);
+        let mut sha1 = [0u8; SHA1_BYTES as usize];
         let mut blob = vec![0u8; body as usize];
-        if r.seek(SeekFrom::Start(at)).is_err() || r.read_exact(&mut blob).is_err() {
-            break;
+        r.seek(SeekFrom::Start(data_at + u64::from(offset))).ok()?;
+        r.read_exact(&mut sha1).ok()?;
+        r.read_exact(&mut blob).ok()?;
+        if sha1[..] == sha1::Sha1::digest(&blob)[..] {
+            blobs.push((id, blob));
         }
-        blobs.push((id, blob));
     }
     Some((blobs, Some(table)))
 }
@@ -809,18 +838,21 @@ fn read_table(r: &mut BufReader<File>, at: u64, len: u64) -> Option<Table> {
     }
     r.seek(SeekFrom::Start(at)).ok()?;
     let count = read_u32(r)?;
-    read_strings(r, count, bytes - 4)
-}
-
-/// `count` NUL-terminated strings in the next `bytes` of `r`.
-fn read_strings(r: &mut BufReader<File>, count: u32, bytes: u64) -> Option<Table> {
     // Each string takes at least its NUL: a count past the bytes is a lie, refused before any
     // allocation is sized by it.
-    if bytes > MAX_TABLE_BYTES || count > MAX_TABLE_STRINGS || u64::from(count) > bytes {
+    if count > MAX_TABLE_STRINGS || u64::from(count) > bytes - 4 {
         return None;
     }
-    let mut raw = vec![0u8; bytes as usize];
+    let mut raw = vec![0u8; (bytes - 4) as usize];
     r.read_exact(&mut raw).ok()?;
+    strings_of(raw, count)
+}
+
+/// The first `count` NUL-terminated strings of `raw`.
+fn strings_of(raw: Vec<u8>, count: u32) -> Option<Table> {
+    if count > MAX_TABLE_STRINGS || count as usize > raw.len() {
+        return None;
+    }
     let mut starts = Vec::with_capacity(count as usize);
     let mut next = 0usize;
     for _ in 0..count {
@@ -992,5 +1024,42 @@ mod tests {
             let mut c = Cursor { b: &b, at: 0 };
             assert!(object(&mut c, &Keys::Inline, 0, paths).is_none());
         }
+    }
+
+    /// Steam writes its checksums as this file takes them: every app a REAL sharded catalogue
+    /// names is read. Runs only when `AGL_REAL_APPINFO` names one (its `appinfo.vdf`, there or
+    /// not); it is read only, and may be a running Steam's.
+    #[test]
+    fn every_app_of_a_real_sharded_catalogue_is_read() {
+        let Some(path) = std::env::var_os("AGL_REAL_APPINFO").map(PathBuf::from) else {
+            return;
+        };
+        if !has_shards(&path) {
+            return;
+        }
+        let mut named = std::collections::BTreeSet::new();
+        for n in 0..SHARDS {
+            let shard = std::fs::read(shard_path(&path, n).unwrap()).unwrap();
+            let mut c = Cursor { b: &shard, at: 16 };
+            let apps = c.u32().unwrap();
+            c.at = SHARD_HEADER;
+            for _ in 0..apps {
+                let id = c.u32().unwrap();
+                assert_eq!(shard_of(id), n, "{id}");
+                named.insert(id);
+                c.at += 8;
+                let rest = c.u32().unwrap();
+                c.take(rest as usize).unwrap();
+            }
+        }
+        let read = read_apps(&path, &named);
+        let lost: Vec<_> = named.iter().filter(|id| !read.contains_key(id)).collect();
+        assert!(
+            !named.is_empty() && lost.is_empty(),
+            "not read: {} of {}",
+            lost.len(),
+            named.len()
+        );
+        println!("{} apps read", named.len());
     }
 }
