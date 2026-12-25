@@ -130,9 +130,9 @@ pub use plan::{
 };
 pub use running::{is_running, running_pids};
 pub use steam_appinfo::{
-    ONLINE_CATEGORIES, VAC_CATEGORY, appinfo_in, games_of, launch_executable, launch_executables,
-    launch_programs, online_codes, online_game, steam_roots, store_categories, store_categories_of,
-    valve_anti_cheat, valve_anti_cheat_of,
+    CatalogueTrouble, ONLINE_CATEGORIES, VAC_CATEGORY, appinfo_in, catalogue_trouble, games_of,
+    launch_executable, launch_executables, launch_programs, online_codes, online_game, steam_roots,
+    store_categories, store_categories_of, valve_anti_cheat, valve_anti_cheat_of,
 };
 pub use steam_userconfig::{launch_options_pass_doorstop, steam_user_launch_options};
 pub use third_party::{
