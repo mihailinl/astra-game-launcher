@@ -476,6 +476,60 @@ pub fn appinfo_in(steam_root: &Path) -> Option<PathBuf> {
     (path.is_file() || has_shards(&path)).then_some(path)
 }
 
+/// Why Steam's app catalogue answers for no app at all ([`catalogue_trouble`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogueTrouble {
+    /// Neither `appinfo.vdf` nor a shard is there.
+    Missing,
+    /// It begins with a number no reader here knows: a Steam client newer than this launcher.
+    UnknownFormat(u32),
+    /// The format is known, and the file (every shard) is cut or not what its checksums say.
+    Damaged,
+}
+
+impl std::fmt::Display for CatalogueTrouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => write!(f, "there is none"),
+            Self::UnknownFormat(magic) => write!(f, "its format {magic:#010x} is unknown"),
+            Self::Damaged => write!(f, "it is damaged"),
+        }
+    }
+}
+
+/// What is wrong with the catalogue at `appinfo_path` as a whole, for a caller that asked it about
+/// a library and heard nothing: every reader here answers "not known" for one app and for a
+/// catalogue it cannot read alike. `None`: it reads (one good shard is enough), and simply
+/// has nothing on those apps. Reads headers, indexes and strings, no app.
+pub fn catalogue_trouble(appinfo_path: &Path) -> Option<CatalogueTrouble> {
+    let nothing_wanted = std::collections::BTreeSet::new();
+    let magic = |path: &Path| read_u32(&mut File::open(path).ok()?);
+    let trouble = |magic: Option<u32>, known: &[u32]| match magic {
+        Some(magic) if !known.contains(&magic) => CatalogueTrouble::UnknownFormat(magic),
+        _ => CatalogueTrouble::Damaged,
+    };
+    if !has_shards(appinfo_path) {
+        if !appinfo_path.is_file() {
+            return Some(CatalogueTrouble::Missing);
+        }
+        return read_blobs(appinfo_path, &nothing_wanted)
+            .is_none()
+            .then(|| trouble(magic(appinfo_path), &[MAGIC_V28, MAGIC_V29]));
+    }
+    let mut found = CatalogueTrouble::Missing;
+    for n in 0..SHARDS {
+        let path = shard_path(appinfo_path, n)?;
+        if read_shard(&path, n, &nothing_wanted).is_some() {
+            return None;
+        }
+        // The first shard that is there speaks for all of them.
+        if found == CatalogueTrouble::Missing && path.is_file() {
+            found = trouble(magic(&path), &[MAGIC_V42]);
+        }
+    }
+    Some(found)
+}
+
 /// Whether the shards' folder is beside `appinfo_path`: the catalogue is then the shards, and one
 /// that is not there is not known.
 fn has_shards(appinfo_path: &Path) -> bool {
