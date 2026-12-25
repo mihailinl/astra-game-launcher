@@ -763,8 +763,10 @@ fn read_shard(path: &Path, n: u32, wanted: &std::collections::BTreeSet<u32>) -> 
     let mut header = [0u8; SHARD_HEADER];
     r.read_exact(&mut header).ok()?;
     let mut fields = header
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|field| u32::from_le_bytes(*field));
     let head: [u32; SHARD_HEADER / 4] = std::array::from_fn(|_| fields.next().unwrap_or(0));
     let [
         magic,
