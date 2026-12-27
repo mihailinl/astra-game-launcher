@@ -273,10 +273,12 @@ pub(crate) fn remove_emptied_parents(dirs: &GameDirs, ledger: &Ledger, removed: 
         let Ok(comps) = GameDirs::checked(rel) else {
             continue;
         };
-        // The deepest folder of the file's that is still there (a folder `leave` took is gone).
+        // The deepest folder of the file's that is still there (a folder `leave` took is gone, and
+        // `existing_target` answers for one whose parents alone are there).
         let mut dir = None;
         for n in (1..comps.len()).rev() {
             match dirs.existing_target(&comps[..n]) {
+                Ok(Some(d)) if std::fs::symlink_metadata(&d).is_err() => {}
                 Ok(Some(d)) => {
                     dir = Some(d);
                     break;

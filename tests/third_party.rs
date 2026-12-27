@@ -822,6 +822,19 @@ fn a_replacement_that_fails_leaves_the_old_copy_ours() {
     );
 }
 
+/// The download failed and the integration went again: the game folder is as it was, the empty
+/// folders its own plugin was in (`red4ext/plugins`) gone too.
+#[test]
+fn an_uninstall_after_a_failed_download_leaves_no_folder_behind() {
+    let w = World::new("offline-uninstall");
+    let before = snapshot(w.root());
+    let plan = w.install(&needs_fakeware());
+    let r = w.third_party(&plan, &FakeFetch::default());
+    assert_eq!(unavailable(&r).0, codes::FETCH_FAILED);
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(snapshot(w.root()), before);
+}
+
 /// A copy of ours is used as ours only while every file of it still has its digest. Gone (its
 /// folder removed or emptied): the record goes and it is downloaded anew, after a reinstall or by
 /// the next run alone. A file missing or changed while others stay: left exactly as it is, still
