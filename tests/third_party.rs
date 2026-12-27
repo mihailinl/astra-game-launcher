@@ -1050,9 +1050,11 @@ fn a_replacement_cut_short_is_put_right_by_the_next_run() {
         assert_eq!(snapshot(&w.root().join(FOLDER)), new, "{still_out}");
         assert!(temporaries(&w).is_empty(), "{still_out}");
     }
-    // Every old file out, and the person installs again instead: downloaded anew, nothing lost.
+    // Every old file out, and the person installs again instead: the old copy is back before the
+    // install asks what is left of it, so without a network they still have one.
     let w = World::new("cut-reinstall");
     played_then_updated(&w, &fakeware2());
+    let old = snapshot(&w.root().join(FOLDER));
     for rel in ["FakeWare.dll", "LICENSE", "Scripts/FakeWare.reds"] {
         set_aside(&w, OUT, rel);
     }
@@ -1061,10 +1063,25 @@ fn a_replacement_cut_short_is_put_right_by_the_next_run() {
         b"MZ AstraRED4.dll v2",
         &row(URL2, &fakeware2()),
     ));
+    let r = w.third_party(&plan, &FakeFetch::default());
+    assert_eq!(unavailable(&r).0, codes::FETCH_FAILED);
+    assert_eq!(snapshot(&w.root().join(FOLDER)), old);
+    assert_eq!(w.ledger()["third_party"][0]["sha256"], sha(&fakeware(DLL)));
+    assert!(temporaries(&w).is_empty());
     w.third_party(&plan, &FakeFetch::serving(URL2, fakeware2()));
     the_mods_own_files_are_as_they_were(&w);
-    assert!(temporaries(&w).is_empty());
     assert!(w.root().join(FOLDER).join("Data/tables.bin").is_file());
+
+    // Or uninstalls, and the copy stays for another mod: whole.
+    let w = World::new("cut-uninstall-kept");
+    played_then_updated(&w, &fakeware2());
+    w.put("red4ext/plugins/TweakXL/TweakXL.dll", b"the player's");
+    let old = snapshot(&w.root().join(FOLDER));
+    set_aside(&w, OUT, "FakeWare.dll");
+    let u = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(u.kept_third_party[0].reason, KEPT_OTHERS_IN_FOLDER);
+    assert_eq!(snapshot(&w.root().join(FOLDER)), old);
+    assert!(temporaries(&w).is_empty());
 }
 
 /// The download failed and the integration went again: the game folder is as it was, the empty

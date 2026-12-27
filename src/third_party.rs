@@ -72,7 +72,7 @@
 //!   files, none changed, and what the mod itself wrote there — our old files moved out, the new
 //!   ones recorded and moved in. The mod's own logs and saved state are never moved. Any failure
 //!   leaves the old copy in place, recorded, and the next run tries again; one cut short (Astra
-//!   killed, the power gone) is put right by the next run ([`heal`]). A copy of which nothing is left (its folder removed or emptied) is downloaded anew;
+//!   killed, the power gone) is put right by the next run, install or uninstall ([`heal`]). A copy of which nothing is left (its folder removed or emptied) is downloaded anew;
 //!   one with files changed or missing while others stay is left as it is, recorded, and
 //!   reported `unavailable{third-party-changed}` (the uninstall removes only the files that still
 //!   have our digest). One the new manifest drops is undone by the rule above.
@@ -1590,8 +1590,9 @@ pub(crate) struct Undone {
     pub files: Vec<String>,
 }
 
-/// Undoes `ledger`'s third parties by `verdicts` ([`verdicts`]): a carried one is left alone; a
-/// kept one is reported; a removed one loses every file that still has our digest — reached
+/// Undoes `ledger`'s third parties by `verdicts` ([`verdicts`]): a carried one is left alone and a
+/// kept one is reported, each whole again first if a run was cut short in it ([`heal`]: before
+/// [`carried`] asks what is left of it); a removed one loses every file that still has our digest — reached
 /// through real folders only, a link on the way or in a file's place never followed — and one
 /// that changed (or a link or a folder in its place) stays, reported [`KEPT_CHANGED`]. A
 /// temporary folder an earlier placement of it left goes too ([`remove_stale`]).
@@ -1606,8 +1607,11 @@ pub(crate) fn undo(dirs: &GameDirs, ledger: &Ledger, verdicts: &[Verdict]) -> Re
             others_in,
         };
         match v {
-            Verdict::Carry => {}
-            Verdict::Keep(k) => out.kept.push(kept(KEPT_OTHERS_IN_FOLDER, Some(k.clone()))),
+            Verdict::Carry => heal(dirs.root(), r),
+            Verdict::Keep(k) => {
+                heal(dirs.root(), r);
+                out.kept.push(kept(KEPT_OTHERS_IN_FOLDER, Some(k.clone())));
+            }
             Verdict::Remove => {
                 let mut changed = false;
                 for f in &r.files {
