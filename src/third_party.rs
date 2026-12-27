@@ -69,9 +69,10 @@
 //!   left to the player as theirs. Of the same digest, it is kept while every file of it is as
 //!   placed (`placed`, not downloaded); of another, [`install_third_party`] replaces it: the new
 //!   copy fetched, checked and unpacked first, then — the old folder holding nothing but our
-//!   files, none changed — the old one moved aside, the new one moved in and recorded, the old
-//!   one removed. Any failure leaves the old copy in place, recorded, and the next run tries
-//!   again. A copy of which nothing is left (its folder removed or emptied) is downloaded anew;
+//!   files, none changed, and what the mod itself wrote there — our old files moved out, the new
+//!   ones recorded and moved in. The mod's own logs and saved state are never moved. Any failure
+//!   leaves the old copy in place, recorded, and the next run tries again; one cut short (Astra
+//!   killed, the power gone) is put right by the next run ([`heal`]). A copy of which nothing is left (its folder removed or emptied) is downloaded anew;
 //!   one with files changed or missing while others stay is left as it is, recorded, and
 //!   reported `unavailable{third-party-changed}` (the uninstall removes only the files that still
 //!   have our digest). One the new manifest drops is undone by the rule above.
@@ -133,8 +134,9 @@ pub const CHANGED_FILE: &str = "changed";
 /// `third-party-changed`'s `reason`: a file of ours in the copy is gone while others stay.
 pub const MISSING_FILE: &str = "missing";
 
-/// `third-party-changed`'s `reason`: the copy's folder holds something its record does not name
-/// (a file or a link of someone else's), or is reached through a link: never moved or replaced.
+/// `third-party-changed`'s `reason`: the copy's folder holds something neither its record names
+/// nor the mod itself writes (a file or a link of someone else's), or is reached through a link:
+/// never moved or replaced.
 pub const NOT_OURS: &str = "not-ours";
 
 /// The folder a RED4ext plugin's saved state is in, below the plugin's own (Codeware's
@@ -597,20 +599,20 @@ fn only_leftovers(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    entries.into_iter().all(|e| {
-        let Ok(e) = e else {
-            return false;
-        };
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        match e.file_type() {
-            Ok(t) if t.is_file() => name.ends_with(".log"),
-            Ok(t) if t.is_dir() => {
-                only_empty_folders(&e.path())
-                    || (name == SAVED_STATE.to_ascii_lowercase() && no_links(&e.path()))
-            }
-            _ => false,
-        }
-    })
+    entries
+        .into_iter()
+        .all(|e| e.is_ok_and(|e| written_by_the_mod(&e) || only_empty_folders(&e.path())))
+}
+
+/// Whether `e`, directly in a third party's folder, is what the mod itself writes there while the
+/// game runs: a log (`*.log`), or its [`SAVED_STATE`] folder with no link in it.
+fn written_by_the_mod(e: &fs::DirEntry) -> bool {
+    let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+    match e.file_type() {
+        Ok(t) if t.is_file() => name.ends_with(".log"),
+        Ok(t) if t.is_dir() => name == SAVED_STATE.to_ascii_lowercase() && no_links(&e.path()),
+        _ => false,
+    }
 }
 
 /// Whether everything below the folder `dir` is a file or a folder: no link, nothing unreadable.
@@ -660,7 +662,7 @@ pub(crate) fn plan(m: &Manifest, root: &Path, owned: &[Vec<String>]) -> Vec<Thir
 }
 
 /// A recorded copy as it is now ([`survey`]): how many of its files are intact, absent or
-/// changed, and whether anything else is in its folder.
+/// changed, and whether anything of the player's is in its folder.
 #[derive(Debug, Default)]
 struct Survey {
     intact: usize,
@@ -670,8 +672,8 @@ struct Survey {
 }
 
 impl Survey {
-    /// Nothing of it is left: no file of ours and nothing else (empty folders at most) — the
-    /// folder removed, or emptied.
+    /// Nothing of it is left: no file of ours and nothing of the player's (empty folders and what
+    /// the mod itself wrote at most) — the folder removed, or emptied.
     fn gone(&self) -> bool {
         self.intact == 0 && self.changed == 0 && !self.foreign
     }
@@ -681,8 +683,8 @@ impl Survey {
         self.absent == 0 && self.changed == 0
     }
 
-    /// What a replacement needs before it moves the folder aside: no file of ours changed, and
-    /// nothing in the folder but ours.
+    /// What a replacement needs before it moves a file: none of ours changed, and nothing of the
+    /// player's in the folder.
     fn only_ours(&self) -> bool {
         self.changed == 0 && !self.foreign
     }
@@ -704,8 +706,9 @@ impl Survey {
 
 /// What `r`'s folder below `root` holds now, reached through real folders only: each recorded
 /// file intact (its digest), absent, or changed (another digest, or a link or a folder in its
-/// place); `foreign` when anything else is there — a file or a link the record does not name, or
-/// a link on the way to the folder or in its place (never followed: not ours to judge).
+/// place); `foreign` when anything of the player's is there — a file or a link neither the record
+/// names nor the mod itself writes ([`written_by_the_mod`]), or a link on the way to the folder or
+/// in its place (never followed: not ours to judge).
 fn survey(root: &Path, r: &LedgerThirdParty) -> Survey {
     let mut s = Survey::default();
     let Ok(folder) = checked_rel(&r.folder) else {
@@ -754,13 +757,17 @@ fn survey(root: &Path, r: &LedgerThirdParty) -> Survey {
     s
 }
 
-/// Whether `dir` (`at` below a copy's folder) holds an entry its record does not name: a file not
-/// among `named`, or a link or any other entry, never followed. Folders are walked, not counted.
+/// Whether `dir` (`at` below a copy's folder) holds an entry of the player's: a file not among
+/// `named` (the record's), or a link or any other entry, never followed; what the mod itself wrote
+/// directly in the copy's folder is not one. Folders are walked, not counted.
 fn foreign_in(dir: &Path, at: &str, named: &BTreeSet<&str>) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return true;
     };
     entries.flatten().any(|e| {
+        if at.is_empty() && written_by_the_mod(&e) {
+            return false;
+        }
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = if at.is_empty() {
             name
@@ -821,7 +828,8 @@ pub(crate) fn carried(old: &Ledger, m: &Manifest, root: &Path) -> Vec<LedgerThir
 /// (`community-limit{rule=third-party, id}`, as planning refuses it); refused while the game runs
 /// (`game-running`). What is downloaded is the INSTALLED manifest's (the ledger's copy, parsed
 /// again), never the plan's own words, and the plan must list exactly that
-/// (`plan-stale{detail=third-party}`). Then per entry, in the manifest's order (the module docs):
+/// (`plan-stale{detail=third-party}`). Then per entry, in the manifest's order (the module docs),
+/// what an earlier run cut short put right first ([`heal`]):
 ///
 /// - recorded, of the same digest: `placed` (`downloaded` false) while every file of it still has
 ///   its digest; `unavailable{third-party-changed}` when some are changed or missing and others
@@ -890,6 +898,7 @@ pub fn install_third_party(
             .position(|r| r.is_entry(&t.id, &t.folder));
         let outcome = match at {
             Some(at) => {
+                heal(&root, &ledger.third_party[at]);
                 let s = survey(&root, &ledger.third_party[at]);
                 if s.gone() {
                     // Nothing of ours is left (the folder removed, or emptied): the record goes,
@@ -1098,25 +1107,71 @@ fn discard(root: &Path, tmp: &Path) -> Option<String> {
     }
 }
 
-/// Removes the temporary folders an earlier placement of a folder named `name` left in the
-/// install folder `root` ([`discard`] could not): every folder whose name begins with
-/// [`temp_prefix`]`(name)`, a name no manifest can spell, so a launcher's own. Never through a
-/// link. Run under the profile lock; another profile placing a folder of the same name at the
-/// very same moment is the one placement this could cut short, and that one then fails and says
-/// so.
-fn remove_stale(root: &Path, name: &str) {
+/// The temporary folders an earlier placement of a folder named `name` left in the install folder
+/// `root`: every folder whose name begins with [`temp_prefix`]`(name)`, a name no manifest can
+/// spell, so a launcher's own. Never a link.
+fn stale_folders(root: &Path, name: &str) -> Vec<PathBuf> {
     let prefix = temp_prefix(name);
     let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix))
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+/// Removes the [`stale_folders`] of `name` ([`discard`] could not, or a run was cut short). Run
+/// under the profile lock; another profile placing a folder of the same name at the very same
+/// moment is the one placement this could cut short, and that one then fails and says so.
+fn remove_stale(root: &Path, name: &str) {
+    for dir in stale_folders(root, name) {
+        let _ = retrying(|| fs::remove_dir_all(&dir));
+    }
+}
+
+/// Puts right what a run cut short (Astra killed, the power gone) left of `r`'s copy: a file of
+/// its record that is not at its place goes there from a temporary folder of ours that holds it
+/// with the recorded digest. That one rule covers a placement cut at any step, since the record
+/// always names the copy whose files are on their way: the old one until every old file is out
+/// ([`replace`]), the new one from before its first file is in ([`replace`], [`place`]). Whole
+/// again, the temporary folders go. Nothing is written over, and nothing of the player's moved.
+fn heal(root: &Path, r: &LedgerThirdParty) {
+    let Ok(folder) = checked_rel(&r.folder) else {
         return;
     };
-    for e in entries.flatten() {
-        let ours = e
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(&prefix));
-        if ours && e.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = retrying(|| fs::remove_dir_all(e.path()));
-        }
+    let Some((name, parents)) = folder.split_last() else {
+        return;
+    };
+    let stale = stale_folders(root, name);
+    if stale.is_empty() || survey(root, r).foreign {
+        return;
+    }
+    let Ok(target) = make_folders(root, parents).map(|p| p.join(name)) else {
+        return;
+    };
+    let _ = fs::create_dir(&target);
+    for f in &r.files {
+        let Ok(rel) = checked_rel(&f.rel) else {
+            continue;
+        };
+        let _ = stale.iter().any(|tmp| {
+            let there = existing_target(tmp, &rel).ok().flatten();
+            there.is_some_and(
+                |p| matches!(file_state(&p), Ok(FileState::File { sha256 }) if sha256 == f.sha256),
+            ) && shift(tmp, &target, std::slice::from_ref(&rel)).is_ok()
+        });
+    }
+    // Made for nothing, it goes again; a folder that holds anything stays.
+    let _ = fs::remove_dir(&target);
+    if survey(root, r).whole() {
+        remove_stale(root, name);
     }
 }
 
@@ -1195,7 +1250,7 @@ fn existing_depth(root: &Path, parents: &[String]) -> usize {
 /// staged in a temporary folder ([`stage`]), then — with `folder` still absent or a folder of
 /// empty folders (which goes) — the record written into `ledger` and the temporary folder moved
 /// into place ([`retrying`]). Into a folder of what the mod itself wrote ([`only_leftovers`])
-/// the staged files are moved one by one instead ([`merge`]), and what is there stays as it is.
+/// the staged files are moved one by one instead ([`shift`]), and what is there stays as it is.
 /// On any failure the temporary folder, every folder made on the way
 /// and the record go again.
 fn place(
@@ -1243,7 +1298,7 @@ fn place(
             ledger.third_party.push(record(t, staged.files.clone()));
             let moved = ledger::write(profile, ledger).and_then(|()| {
                 if beside {
-                    return merge(&staged.tmp, &target, files);
+                    return shift(&staged.tmp, &target, &rels(files));
                 }
                 retrying(|| fs::rename(&staged.tmp, &target))
                     .map_err(|e| LauncherError::io_at(&e, &target))
@@ -1283,34 +1338,40 @@ fn meets(target: &Path, files: &Files) -> bool {
     })
 }
 
-/// Moves `files`, staged below `tmp`, into the folder `target`, which holds other files and none
-/// of these ([`meets`]): each into a real folder below it ([`make_folders`]), nothing there
-/// touched. On a failure what was moved and the folders made for it go again, and nothing else.
-fn merge(tmp: &Path, target: &Path, files: &Files) -> Result<()> {
-    let base = fs::canonicalize(target).map_err(|e| LauncherError::io_at(&e, target))?;
-    let mut moved: Vec<PathBuf> = Vec::new();
+/// Where each of `files` goes, below the folder they are for.
+fn rels(files: &Files) -> Vec<Vec<String>> {
+    files.iter().map(|(rel, _)| rel.clone()).collect()
+}
+
+/// Moves the files `rels` from the folder `from` to the same places below the folder `to`, both on
+/// one volume: each into a real folder ([`make_folders`]), over nothing, and nothing else there
+/// touched. On a failure what was moved goes back and the folders made for it go again, so both
+/// are as they were.
+fn shift(from: &Path, to: &Path, rels: &[Vec<String>]) -> Result<()> {
+    let base = fs::canonicalize(to).map_err(|e| LauncherError::io_at(&e, to))?;
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
-    let done = files.iter().try_for_each(|(rel, _)| -> Result<()> {
+    let done = rels.iter().try_for_each(|rel| -> Result<()> {
         let Some((file, dirs)) = rel.split_last() else {
             return Ok(());
         };
         for n in existing_depth(&base, dirs) + 1..=dirs.len() {
             made.push(dirs[..n].iter().fold(base.clone(), |p, c| p.join(c)));
         }
-        let to = make_folders(&base, dirs)?.join(file);
-        let from = rel.iter().fold(tmp.to_path_buf(), |p, c| p.join(c));
+        let target = make_folders(&base, dirs)?.join(file);
+        let source = rel.iter().fold(from.to_path_buf(), |p, c| p.join(c));
         // A rename replaces a file without a word: asked once more, right before it.
-        if fs::symlink_metadata(&to).is_ok() {
+        if fs::symlink_metadata(&target).is_ok() {
             return Err(LauncherError::new(codes::GAME_FOLDER_TAKEN)
-                .with("folder", target.display().to_string()));
+                .with("folder", to.display().to_string()));
         }
-        retrying(|| fs::rename(&from, &to)).map_err(|e| LauncherError::io_at(&e, &to))?;
-        moved.push(to);
+        retrying(|| fs::rename(&source, &target)).map_err(|e| LauncherError::io_at(&e, &target))?;
+        moved.push((source, target));
         Ok(())
     });
     if done.is_err() {
-        for p in moved {
-            let _ = retrying(|| fs::remove_file(&p));
+        for (source, target) in moved.iter().rev() {
+            let _ = retrying(|| fs::rename(target, source));
         }
         for d in made.iter().rev() {
             let _ = fs::remove_dir(d);
@@ -1319,18 +1380,31 @@ fn merge(tmp: &Path, target: &Path, files: &Files) -> Result<()> {
     done
 }
 
+/// Removes the folders below `dir` that `rels` were in, deepest first, each only while empty.
+fn remove_emptied(dir: &Path, rels: &[Vec<String>]) {
+    for rel in rels {
+        for n in (1..rel.len()).rev() {
+            let _ = fs::remove_dir(rel[..n].iter().fold(dir.to_path_buf(), |p, c| p.join(c)));
+        }
+    }
+}
+
 /// An update's new copy of a third party whose older copy (`ledger.third_party[at]`, another
 /// digest) is ours. The old copy stays in place, recorded, until the new one is in hand: the new
 /// archive fetched, checked and unpacked ([`fetch_checked`]) and staged in a temporary folder
-/// ([`stage`]); then — the old folder holding nothing but our files, none changed
-/// (`third-party-changed{reason=changed|not-ours}` otherwise, asked before the download and again
-/// right before the swap) — the old folder moved aside (into the install folder, under a
-/// temporary name, as [`stage`] does), the new one moved into place, the record rewritten, and
-/// the old one removed. Moving the old folder aside rather than deleting its files first is what
-/// lets every failure up to the record put it back exactly as it was: on any failure the old copy
-/// is in place and recorded as before, and a later run tries again. Nothing of the player's is
-/// ever deleted or written over: the old folder moves only while everything in it is a file of
-/// ours with our digest.
+/// ([`stage`]). Then, with nothing moved before all of it holds: no file of ours changed and
+/// nothing of the player's in the folder (`third-party-changed{reason=changed|not-ours}`, asked
+/// before the download too), and nothing where a new file goes that is not an old one of ours
+/// (`game-folder-taken`: the new build ships a file the mod wrote there).
+///
+/// Our old files go out into a second temporary folder ([`shift`]), the record names the new copy,
+/// its files come in, and the folders only the old copy used go. What the mod itself wrote (its
+/// logs, its saved state) is never moved: a game that was played has some, so moving the folder as
+/// a whole, as this once did, could only refuse or take them along.
+///
+/// On any failure the new files go back out, the old ones back in, and the record is the old one's
+/// again: a later run tries again. Should an old file not even go back, the folder it is in is said
+/// (`leftover`) and stays. A run cut short between two of these steps is put right by [`heal`].
 fn replace(
     t: &ThirdParty,
     root: &Path,
@@ -1349,62 +1423,62 @@ fn replace(
     let Some((name, parents)) = folder.split_last() else {
         return Err(LauncherError::new(codes::PATH_ESCAPES).with("path", t.folder.clone()));
     };
-    let parent = make_folders(root, parents)?;
+    let target = make_folders(root, parents)?.join(name);
     let staged = stage(root, name, &files, leftover)?;
+    let aside = root.join(temp_name(name));
     let swapped = (|| -> Result<u32> {
         let now = survey(root, &old);
         if !now.only_ours() {
             return Err(now.refusal(&old));
         }
-        let target = parent.join(name);
-        let aside = root.join(temp_name(name));
-        let moved_aside = match fs::symlink_metadata(&target) {
-            Err(e) if e.kind() == ErrorKind::NotFound => false,
-            Ok(m) if m.is_dir() => {
-                retrying(|| fs::rename(&target, &aside))
-                    .map_err(|e| LauncherError::io_at(&e, &target))?;
-                true
-            }
-            _ => {
-                return Err(
-                    LauncherError::new(codes::GAME_FOLDER_TAKEN).with("folder", t.folder.clone())
-                );
-            }
+        // Gone since it was asked above (its folder removed): made again, and gone on a failure.
+        let _ = fs::create_dir(&target);
+        let there: Vec<Vec<String>> = old
+            .files
+            .iter()
+            .filter_map(|f| checked_rel(&f.rel).ok())
+            .filter(|rel| {
+                let p = existing_target(&target, rel).ok().flatten();
+                p.is_some_and(|p| fs::symlink_metadata(p).is_ok())
+            })
+            .collect();
+        let taken = |(rel, _): &(Vec<String>, Vec<u8>)| {
+            let names: Vec<&str> = rel.iter().map(String::as_str).collect();
+            find_any_case(&target, &names).is_some()
+                && !there
+                    .iter()
+                    .any(|o| o.join("/").eq_ignore_ascii_case(&rel.join("/")))
         };
-        // The old copy back where it was; said when even that fails (it is then in `aside`).
-        let put_back = |leftover: &mut Option<String>| {
-            if moved_aside && retrying(|| fs::rename(&aside, &target)).is_err() {
-                *leftover = Some(spelled_below(root, &aside));
-            }
-        };
-        if let Err(e) = retrying(|| fs::rename(&staged.tmp, &target)) {
-            put_back(leftover);
-            return Err(LauncherError::io_at(&e, &target));
+        if files.iter().any(taken) {
+            return Err(
+                LauncherError::new(codes::GAME_FOLDER_TAKEN).with("folder", t.folder.clone())
+            );
         }
-        let count = staged.files.len() as u32;
+        fs::create_dir(&aside).map_err(|e| LauncherError::io_at(&e, &aside))?;
+        shift(&target, &aside, &there)?;
+        // The record before the files, as [`place`] writes it: what [`heal`] goes by.
         ledger.third_party[at] = record(t, staged.files.clone());
-        if let Err(e) = ledger::write(profile, ledger) {
+        let placed = ledger::write(profile, ledger)
+            .and_then(|()| shift(&staged.tmp, &target, &rels(&files)));
+        if let Err(e) = placed {
             ledger.third_party[at] = old.clone();
-            // The new copy out again, the old one back in. Should even the first fail, the new
-            // copy stays unrecorded (the record on disk is the old one's: the next run finds the
-            // copy changed and touches nothing), and the old one in `aside` is said.
-            if retrying(|| fs::rename(&target, &staged.tmp)).is_ok() {
-                put_back(leftover);
-            } else if moved_aside {
-                *leftover = Some(spelled_below(root, &aside));
-            }
+            let _ = ledger::write(profile, ledger);
+            let _ = shift(&aside, &target, &there);
             return Err(e);
         }
-        if moved_aside {
-            *leftover = discard(root, &aside);
-        }
-        Ok(count)
+        remove_emptied(&target, &there);
+        Ok(staged.files.len() as u32)
     })();
-    if swapped.is_err()
-        && let Some(left) = discard(root, &staged.tmp)
-    {
-        *leftover = Some(left);
+    *leftover = discard(root, &staged.tmp);
+    if swapped.is_err() {
+        let _ = fs::remove_dir(&target);
+        if !only_empty_folders(&aside) && fs::symlink_metadata(&aside).is_ok() {
+            // An old file of ours that would not go back: said, never deleted here.
+            *leftover = Some(spelled_below(root, &aside));
+            return swapped;
+        }
     }
+    *leftover = discard(root, &aside).or(leftover.take());
     swapped
 }
 
@@ -1895,11 +1969,11 @@ mod tests {
         assert_eq!(calls.get(), RETRIES + 1);
     }
 
-    /// A placement beside the mod's own files that fails half-way takes back what it moved and the
-    /// folders it made, and nothing else.
+    /// Files moved beside others that fail half-way go back where they were, with the folders made
+    /// for them, and nothing else changes on either side; nor is a file there written over.
     #[test]
-    fn a_merge_that_fails_takes_only_its_own_back() {
-        let root = std::env::temp_dir().join(format!("agl-merge-{}", std::process::id()));
+    fn a_shift_that_fails_leaves_both_sides_as_they_were() {
+        let root = std::env::temp_dir().join(format!("agl-shift-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let (tmp, target) = (root.join("tmp"), root.join("FakeWare"));
         for (f, b) in [
@@ -1914,8 +1988,12 @@ mod tests {
         // The second was never staged: its move fails after the first one's.
         let files = vec![file("Scripts/New/a.reds"), file("Data/b.dll")];
         assert!(!meets(&target, &files));
-        assert!(merge(&tmp, &target, &files).is_err());
+        assert!(shift(&tmp, &target, &rels(&files)).is_err());
         assert!(!target.join("Scripts/New").exists() && !target.join("Data").exists());
+        assert_eq!(fs::read(tmp.join("Scripts/New/a.reds")).unwrap(), b"ours");
+        let log = vec![vec!["FakeWare.log".to_owned()]];
+        fs::write(tmp.join("FakeWare.log"), b"the author's").unwrap();
+        assert!(shift(&tmp, &target, &log).is_err());
         assert_eq!(fs::read(target.join("FakeWare.log")).unwrap(), b"a log");
         assert_eq!(
             fs::read(target.join("Scripts/old.log")).unwrap(),
