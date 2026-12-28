@@ -822,6 +822,281 @@ fn a_replacement_that_fails_leaves_the_old_copy_ours() {
     );
 }
 
+/// FakeWare 1.1.0: the library changed, a file it did not have, and the script's folder gone.
+fn fakeware2() -> Vec<u8> {
+    zip(&[
+        E::File(
+            "red4ext/plugins/FakeWare/FakeWare.dll",
+            b"MZ FakeWare 1.1.0",
+        ),
+        E::File("red4ext/plugins/FakeWare/LICENSE", LICENSE),
+        E::File("red4ext/plugins/FakeWare/Data/tables.bin", b"new in 1.1.0"),
+    ])
+}
+
+/// What FakeWare's folder holds once 1.1.0 is in it, beside what a played game wrote.
+const UPDATED: [&str; 7] = [
+    "Data/",
+    "Data/tables.bin",
+    "FakeWare.dll",
+    "FakeWare.log",
+    "LICENSE",
+    "Persistent/",
+    "Persistent/state.dat",
+];
+
+/// FakeWare 1.0.0 installed and played, and the update to `archive` installed around it: the plan
+/// whose third party is still to be placed.
+fn played_then_updated(w: &World, archive: &[u8]) -> InstallPlan {
+    let plan = w.install(&needs_fakeware());
+    w.third_party(&plan, &FakeFetch::serving(URL, fakeware(DLL)));
+    w.put(LOG, b"a log");
+    w.put(SAVED, b"a saved state");
+    let plan = w.install(&release(
+        "1.1.0",
+        b"MZ AstraRED4.dll v2",
+        &row(URL2, archive),
+    ));
+    assert!(!plan.third_party[0].present, "ours, not the player's");
+    plan
+}
+
+fn names_in_folder(w: &World) -> Vec<String> {
+    snapshot(&w.root().join(FOLDER)).into_keys().collect()
+}
+
+fn the_mods_own_files_are_as_they_were(w: &World) {
+    assert_eq!(fs::read(w.root().join(LOG)).unwrap(), b"a log");
+    assert_eq!(fs::read(w.root().join(SAVED)).unwrap(), b"a saved state");
+}
+
+/// A game that was played has the mod's own log and saved state in its folder: the update takes
+/// the new build all the same, and never touches them. Files and folders only the old build had
+/// go. The uninstall then leaves the mod's own files alone.
+#[test]
+fn an_update_after_playing_takes_the_new_build_beside_the_mods_own_files() {
+    let w = World::new("replace-played");
+    let plan = played_then_updated(&w, &fakeware2());
+    let r = w.third_party(&plan, &FakeFetch::serving(URL2, fakeware2()));
+    assert_eq!(
+        outcomes(&r),
+        [&ThirdPartyOutcome::Placed {
+            files: 3,
+            downloaded: true
+        }]
+    );
+    assert_eq!(r.entries[0].leftover, None);
+    assert_eq!(names_in_folder(&w), UPDATED);
+    assert_eq!(
+        fs::read(w.root().join(FOLDER).join("FakeWare.dll")).unwrap(),
+        b"MZ FakeWare 1.1.0"
+    );
+    the_mods_own_files_are_as_they_were(&w);
+    assert_eq!(w.ledger()["third_party"][0]["sha256"], sha(&fakeware2()));
+    assert!(temporaries(&w).is_empty());
+
+    let u = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(u.third_party_removed, ["fakeware"], "{u:?}");
+    assert_eq!(
+        names_in_folder(&w),
+        ["FakeWare.log", "Persistent/", "Persistent/state.dat"]
+    );
+}
+
+/// An update that cannot be done after playing changes nothing: the new build cannot be had, or it
+/// ships a file the mod wrote there itself, or a file of the old one is the player's now, or a
+/// file of theirs is beside it.
+#[test]
+fn an_update_after_playing_that_fails_changes_nothing() {
+    let with_log = zip(&[
+        E::File(
+            "red4ext/plugins/FakeWare/FakeWare.dll",
+            b"MZ FakeWare 1.1.0",
+        ),
+        E::File("red4ext/plugins/FakeWare/fakeware.log", b"the author's"),
+    ]);
+    let cases: [(&str, Vec<u8>, bool, Option<&str>, &str); 4] = [
+        ("offline", fakeware2(), false, None, codes::FETCH_FAILED),
+        ("its-log", with_log, true, None, codes::GAME_FOLDER_TAKEN),
+        (
+            "changed",
+            fakeware2(),
+            true,
+            Some("LICENSE"),
+            codes::THIRD_PARTY_CHANGED,
+        ),
+        (
+            "beside",
+            fakeware2(),
+            true,
+            Some("Data/tables.bin"),
+            codes::THIRD_PARTY_CHANGED,
+        ),
+    ];
+    for (name, archive, online, theirs, code) in cases {
+        let w = World::new(&format!("replace-played-{name}"));
+        let plan = played_then_updated(&w, &archive);
+        if let Some(rel) = theirs {
+            w.put(&format!("{FOLDER}/{rel}"), b"the player's");
+        }
+        let before = snapshot(w.root());
+        let recorded = w.ledger()["third_party"].clone();
+        let fetch = if online {
+            FakeFetch::serving(URL2, archive)
+        } else {
+            FakeFetch::default()
+        };
+        let r = w.third_party(&plan, &fetch);
+        assert_eq!(unavailable(&r).0, code, "{name}");
+        assert_eq!(snapshot(w.root()), before, "{name}");
+        assert_eq!(w.ledger()["third_party"], recorded, "{name}");
+    }
+}
+
+/// A file that will not move, half-way out of the old copy or half-way into the new one: every
+/// file is back where it was, and the record is the old copy's.
+#[cfg(unix)]
+#[test]
+fn a_move_refused_half_way_puts_the_old_copy_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let into_saved = zip(&[
+        E::File(
+            "red4ext/plugins/FakeWare/FakeWare.dll",
+            b"MZ FakeWare 1.1.0",
+        ),
+        E::File("red4ext/plugins/FakeWare/Persistent/seed.dat", b"seed"),
+    ]);
+    for (stuck, archive) in [("Scripts", fakeware2()), ("Persistent", into_saved)] {
+        let w = World::new(&format!("replace-stuck-{stuck}"));
+        let plan = played_then_updated(&w, &archive);
+        let before = snapshot(w.root());
+        let recorded = w.ledger()["third_party"].clone();
+        let dir = w.root().join(FOLDER).join(stuck);
+        let mode = |m: u32| fs::set_permissions(&dir, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        let r = w.third_party(&plan, &FakeFetch::serving(URL2, archive));
+        mode(0o755);
+        assert_eq!(unavailable(&r).0, codes::IO, "{stuck}");
+        assert_eq!(snapshot(w.root()), before, "{stuck}");
+        assert_eq!(w.ledger()["third_party"], recorded, "{stuck}");
+    }
+}
+
+/// Moves `rel` of FakeWare's folder into the temporary folder `tmp`, as a replacement does.
+fn set_aside(w: &World, tmp: &str, rel: &str) {
+    let to = w.root().join(tmp).join(rel);
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(w.root().join(FOLDER).join(rel), to).unwrap();
+}
+
+const OUT: &str = ".FakeWare.astra-tmp-9-2";
+const IN: &str = ".FakeWare.astra-tmp-9-1";
+
+/// Astra killed, or the power gone, after any of the moves of a replacement (laid out here as each
+/// leaves the folders): the next run finishes it or puts the old copy back by itself, asking for
+/// no download, and the mod's own files are as they were.
+#[test]
+fn a_replacement_cut_short_is_put_right_by_the_next_run() {
+    let new_files = ["FakeWare.dll", "LICENSE", "Data/tables.bin"];
+    // While the old files go out the record is still the old copy's.
+    for out in 0..=3 {
+        let w = World::new(&format!("cut-out-{out}"));
+        let plan = played_then_updated(&w, &fakeware2());
+        let old = snapshot(&w.root().join(FOLDER));
+        for rel in new_files {
+            w.put(&format!("{IN}/{rel}"), b"staged");
+        }
+        for rel in &["FakeWare.dll", "LICENSE", "Scripts/FakeWare.reds"][..out] {
+            set_aside(&w, OUT, rel);
+        }
+        let r = w.third_party(&plan, &FakeFetch::default());
+        assert_eq!(unavailable(&r).0, codes::FETCH_FAILED, "{out}");
+        assert_eq!(snapshot(&w.root().join(FOLDER)), old, "{out}");
+        assert!(temporaries(&w).is_empty(), "{out}: {:?}", temporaries(&w));
+        let r = w.third_party(&plan, &FakeFetch::serving(URL2, fakeware2()));
+        assert!(
+            matches!(
+                outcomes(&r)[..],
+                [ThirdPartyOutcome::Placed {
+                    downloaded: true,
+                    ..
+                }]
+            ),
+            "{out}: {r:?}"
+        );
+        assert_eq!(names_in_folder(&w), UPDATED, "{out}");
+    }
+    // From before the first new file is in, it is the new one's.
+    for still_out in 0..=3 {
+        let w = World::new(&format!("cut-in-{still_out}"));
+        let plan = played_then_updated(&w, &fakeware2());
+        w.third_party(&plan, &FakeFetch::serving(URL2, fakeware2()));
+        let new = snapshot(&w.root().join(FOLDER));
+        for (rel, bytes) in [("FakeWare.dll", DLL), ("Scripts/FakeWare.reds", SCRIPT)] {
+            w.put(&format!("{OUT}/{rel}"), bytes);
+        }
+        for rel in &new_files[..still_out] {
+            set_aside(&w, IN, rel);
+        }
+        let r = w.third_party(&plan, &FakeFetch::default());
+        assert_eq!(
+            outcomes(&r),
+            [&ThirdPartyOutcome::Placed {
+                files: 3,
+                downloaded: false
+            }],
+            "{still_out}"
+        );
+        assert_eq!(snapshot(&w.root().join(FOLDER)), new, "{still_out}");
+        assert!(temporaries(&w).is_empty(), "{still_out}");
+    }
+    // Every old file out, and the person installs again instead: the old copy is back before the
+    // install asks what is left of it, so without a network they still have one.
+    let w = World::new("cut-reinstall");
+    played_then_updated(&w, &fakeware2());
+    let old = snapshot(&w.root().join(FOLDER));
+    for rel in ["FakeWare.dll", "LICENSE", "Scripts/FakeWare.reds"] {
+        set_aside(&w, OUT, rel);
+    }
+    let plan = w.install(&release(
+        "1.1.0",
+        b"MZ AstraRED4.dll v2",
+        &row(URL2, &fakeware2()),
+    ));
+    let r = w.third_party(&plan, &FakeFetch::default());
+    assert_eq!(unavailable(&r).0, codes::FETCH_FAILED);
+    assert_eq!(snapshot(&w.root().join(FOLDER)), old);
+    assert_eq!(w.ledger()["third_party"][0]["sha256"], sha(&fakeware(DLL)));
+    assert!(temporaries(&w).is_empty());
+    w.third_party(&plan, &FakeFetch::serving(URL2, fakeware2()));
+    the_mods_own_files_are_as_they_were(&w);
+    assert!(w.root().join(FOLDER).join("Data/tables.bin").is_file());
+
+    // Or uninstalls, and the copy stays for another mod: whole.
+    let w = World::new("cut-uninstall-kept");
+    played_then_updated(&w, &fakeware2());
+    w.put("red4ext/plugins/TweakXL/TweakXL.dll", b"the player's");
+    let old = snapshot(&w.root().join(FOLDER));
+    set_aside(&w, OUT, "FakeWare.dll");
+    let u = uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(u.kept_third_party[0].reason, KEPT_OTHERS_IN_FOLDER);
+    assert_eq!(snapshot(&w.root().join(FOLDER)), old);
+    assert!(temporaries(&w).is_empty());
+}
+
+/// The download failed and the integration went again: the game folder is as it was, the empty
+/// folders its own plugin was in (`red4ext/plugins`) gone too.
+#[test]
+fn an_uninstall_after_a_failed_download_leaves_no_folder_behind() {
+    let w = World::new("offline-uninstall");
+    let before = snapshot(w.root());
+    let plan = w.install(&needs_fakeware());
+    let r = w.third_party(&plan, &FakeFetch::default());
+    assert_eq!(unavailable(&r).0, codes::FETCH_FAILED);
+    uninstall(&w.profile(), &w.target()).unwrap();
+    assert_eq!(snapshot(w.root()), before);
+}
+
 /// A copy of ours is used as ours only while every file of it still has its digest. Gone (its
 /// folder removed or emptied): the record goes and it is downloaded anew, after a reinstall or by
 /// the next run alone. A file missing or changed while others stay: left exactly as it is, still
