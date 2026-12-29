@@ -1065,6 +1065,33 @@ game's program was not found. The built-in Unreal descriptor's new rule takes a
 confidence, with the module list as `evidence`. Canary C1's declared exception
 `unreal-modular` (`tests/corpus/divergence.txt`).
 
+## A newer foundation under an installed integration (unreleased)
+
+An integration for one Unity game carries a copy of the foundation it was built on (Astra's code
+every Unity integration shares). `place_foundation(profile_dir, game, base, engines)` puts a newer
+release of that foundation in the copy's place without a new release of the integration, and
+`restore_own_foundation(profile_dir, game)` puts the copy back. Library only; there is no command.
+
+- **It is asked for.** The integration's manifest has `[integration.foundation]` (`id`, `version`,
+  `engine`): that foundation, newer than `version` and of the same major version
+  (`foundation_version_fits`), never a pre-release. `foundation_claim(&ledger)` says whether an
+  installed integration has one.
+- **First-party integrations only.** A community integration keeps the copy it was reviewed with.
+  The caller answers for the foundation: it opens the package against a digest it trusts.
+- **The profile only.** No file of the game's folder is written. A foundation that needs other
+  files beside the game, another start, another platform or a setting nobody writes is refused
+  (`loader`), and so is
+  one that declares a capability the integration does not (`capabilities`).
+- **Anti-cheat** is checked as at install and at Play, before anything is written; a running game
+  is refused.
+- **All or nothing.** The integration's copy is kept in the profile's backups. While files are
+  written the ledger's state is `installing`, which an older launcher refuses as `needs-reinstall`;
+  this one puts the copy back at the next Play. A file that is not as installed is never replaced
+  by a foundation; the way back replaces whatever stands there.
+
+The ledger names what was placed (`foundation`); an uninstall, a restore and an update of the
+integration take it away with the rest. Refusals are `foundation-refused` with a `reason`.
+
 ## Safety rules the code enforces
 
 - **Verified input.** A zip is used only when its SHA-256 matches the one the caller expects.

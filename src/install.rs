@@ -366,6 +366,7 @@ fn new_ledger(
         // None placed yet: an update carries the replaced install's over (`install_in`), and
         // `install_third_party` records each one it places.
         third_party: Vec::new(),
+        foundation: None,
     })
 }
 
@@ -1011,6 +1012,8 @@ pub fn restore_game_files(profile_dir: &Path, game: &GameTarget) -> Result<Unins
         proxy_folders: Vec::new(),
         // Each one was removed, or is left to the player and reported (`kept_third_party`).
         third_party: Vec::new(),
+        // The integration's own copy goes with the backups below.
+        foundation: None,
         ..ledger
     };
     ledger::write(&profile, &restored)?;

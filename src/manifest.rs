@@ -1068,6 +1068,17 @@ impl Manifest {
             .is_some_and(|ids| ids.contains(id))
     }
 
+    /// Whether every capability this manifest declares is one `other` declares too.
+    pub(crate) fn capabilities_within(&self, other: &Manifest) -> bool {
+        self.tables.capabilities.iter().all(|(kind, ids)| {
+            other
+                .tables
+                .capabilities
+                .get(kind)
+                .is_some_and(|o| ids.is_subset(o))
+        })
+    }
+
     /// `[integration.foundation]`, the claim, when the manifest makes one.
     pub fn foundation(&self) -> Option<&FoundationClaim> {
         self.tables.foundation.as_ref()

@@ -69,6 +69,10 @@ pub mod codes {
     pub const PLAN_STALE: &str = "plan-stale";
     /// A file the ledger records is missing or changed; install again.
     pub const NEEDS_REINSTALL: &str = "needs-reinstall";
+    /// A newer foundation cannot stand in for the one the integration brought (`reason` =
+    /// `community`, `not-declared`, `another-foundation`, `version`, `loader`, `capabilities`, `layout`,
+    /// `changed`, `unrecorded`; `file`): the integration keeps its own ([`crate::place_foundation`]).
+    pub const FOUNDATION_REFUSED: &str = "foundation-refused";
     /// An uninstall's or a restore's warning (`UninstallReport::warnings`), not a refusal: a game
     /// file is not as it was before Astra — one `kept` names (changed since it was placed, a proxy
     /// kept for another loader, a replaced file whose backup is missing or changed, a link or a
@@ -353,6 +357,7 @@ pub mod codes {
         GAME_RUNNING,
         PLAN_STALE,
         NEEDS_REINSTALL,
+        FOUNDATION_REFUSED,
         RESTORE_PARTIAL,
         PROTON_PREFIX_MISSING,
         RUNNER_INVALID,
@@ -515,6 +520,9 @@ impl LauncherError {
             codes::GAME_RUNNING => "the game is running; close it first",
             codes::PLAN_STALE => "the game folder changed since the plan was made; plan again",
             codes::NEEDS_REINSTALL => "an installed file is missing or changed; install again",
+            codes::FOUNDATION_REFUSED => {
+                "a newer foundation does not fit this integration, which keeps its own"
+            }
             codes::RESTORE_PARTIAL => {
                 "some of the game's files are not as they were before Astra; verify the game's files in Steam"
             }

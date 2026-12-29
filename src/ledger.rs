@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::accessories::LedgerAccessories;
 use crate::error::{LauncherError, Result, codes};
+use crate::foundation::LedgerFoundation;
 use crate::manifest::IntegrationInfo;
 use crate::pack_inbox::LedgerPackInbox;
 use crate::paths::{LEDGER_FILE, LOCK_FILE, check_regular_or_absent, write_atomic};
@@ -205,6 +206,12 @@ pub struct Ledger {
     /// none; a ledger with one is schema 8.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub third_party: Vec<LedgerThirdParty>,
+    /// The newer foundation in place of the one this integration brought
+    /// ([`crate::place_foundation`]); `files` names its files. Absent when there is none. No schema
+    /// of its own: a launcher before it plays and uninstalls such a profile right, and one with a
+    /// placing under way says `installing`, which it refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foundation: Option<LedgerFoundation>,
 }
 
 /// `proton` is an object when there is one record (every ledger written before several overrides
