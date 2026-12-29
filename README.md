@@ -1079,13 +1079,15 @@ release of that foundation in the copy's place without a new release of the inte
 - **First-party integrations only.** A community integration keeps the copy it was reviewed with.
   The caller answers for the foundation: it opens the package against a digest it trusts.
 - **The profile only.** No file of the game's folder is written. A foundation that needs other
-  files beside the game, another start or a setting nobody writes is refused (`loader`), and so is
+  files beside the game, another start, another platform or a setting nobody writes is refused
+  (`loader`), and so is
   one that declares a capability the integration does not (`capabilities`).
 - **Anti-cheat** is checked as at install and at Play, before anything is written; a running game
   is refused.
 - **All or nothing.** The integration's copy is kept in the profile's backups. While files are
   written the ledger's state is `installing`, which an older launcher refuses as `needs-reinstall`;
-  this one puts the copy back at the next Play. A file that is not as installed is never replaced.
+  this one puts the copy back at the next Play. A file that is not as installed is never replaced
+  by a foundation; the way back replaces whatever stands there.
 
 The ledger names what was placed (`foundation`); an uninstall, a restore and an update of the
 integration take it away with the rest. Refusals are `foundation-refused` with a `reason`.

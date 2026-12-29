@@ -153,7 +153,23 @@ fn check_fits(ledger: &Ledger, m: &Manifest, base: &GiPackage) -> Result<()> {
             .find(|l| l.rel.eq_ignore_ascii_case(&g.named()))
             .is_some_and(|l| !ours(l.action) || l.sha256 == g.sha256)
     });
-    if !(same_start && same_loader && settings && same_bytes) {
+    // What the integration's own manifest starts the game with is all this foundation gets.
+    let env = b
+        .launch
+        .env
+        .iter()
+        .all(|(k, v)| m.launch.env.get(k) == Some(v));
+    let overrides = b
+        .launch
+        .proton_dll_overrides
+        .iter()
+        .all(|(k, v)| m.launch.proton_dll_overrides.get(k) == Some(v));
+    let platforms = m
+        .target
+        .platforms
+        .iter()
+        .all(|p| b.target.platforms.contains(p));
+    if !(same_start && same_loader && settings && same_bytes && env && overrides && platforms) {
         return Err(refused("loader"));
     }
     // Nothing the person was not asked about when they installed the integration.
@@ -174,6 +190,31 @@ fn parent(rel: &str) -> String {
     rel.rsplit_once('/')
         .map_or("", |(p, _)| p)
         .to_ascii_lowercase()
+}
+
+/// A file of the integration under a folder of the foundation, which `new` does not have: the
+/// integration's own, or one the foundation dropped and would still load. Not told apart.
+fn left_over<'a>(ledger: &'a Ledger, new: &BTreeMap<String, &str>) -> Option<&'a str> {
+    let folders: BTreeSet<String> = new.keys().map(|r| parent(r)).collect();
+    let added = ledger.foundation.as_ref().map(|f| f.added.as_slice());
+    ledger
+        .files
+        .iter()
+        .map(|f| f.rel.as_str())
+        .filter(|rel| !added.unwrap_or_default().iter().any(|a| a == rel))
+        .find(|rel| {
+            let mut at = parent(rel);
+            let under = loop {
+                if folders.contains(&at) {
+                    break true;
+                }
+                if at.is_empty() {
+                    break false;
+                }
+                at = parent(&at);
+            };
+            under && !new.contains_key(*rel)
+        })
 }
 
 fn read_profile_file(profile: &Path, rel: &str) -> Result<Option<Vec<u8>>> {
@@ -198,15 +239,20 @@ fn kept_at(rel: &str) -> String {
     format!("{BACKUP_DIR}/{OWN_COPY}/{rel}")
 }
 
-/// Puts the integration's own copy back and writes the ledger. Every kept file is read and checked
-/// before the first one is written: with one gone or changed nothing is, and only installing the
-/// integration again helps (`needs-reinstall`).
+/// Puts the integration's own copy back and writes the ledger. A file that is the integration's
+/// already is left alone, so one that could not be replaced (another program holds it) does not
+/// stand in the way back. Every other's copy is read and checked before the first is written: with
+/// one gone or changed nothing is, and only installing the integration again helps
+/// (`needs-reinstall`).
 fn put_own_back(profile: &Path, ledger: &mut Ledger) -> Result<bool> {
     let Some(f) = ledger.foundation.clone() else {
         return Ok(false);
     };
     let mut own = Vec::new();
     for o in &f.own {
+        if read_profile_file(profile, &o.rel)?.is_some_and(|b| sha256_hex(&b) == o.sha256) {
+            continue;
+        }
         let rel = kept_at(&o.rel);
         match read_profile_file(profile, &rel)? {
             Some(bytes) if sha256_hex(&bytes) == o.sha256 => own.push((o, bytes)),
@@ -219,11 +265,15 @@ fn put_own_back(profile: &Path, ledger: &mut Ledger) -> Result<bool> {
         f.placing = true;
     }
     ledger::write(profile, ledger)?;
-    for (o, bytes) in &own {
-        write_profile_file(profile, &o.rel, bytes)?;
-    }
     for rel in &f.added {
         safe_dir::remove_in(profile, &checked_rel(rel)?)?;
+    }
+    for (o, bytes) in &own {
+        if write_profile_file(profile, &o.rel, bytes).is_err() {
+            // A full disk: the file it replaces makes the room.
+            safe_dir::remove_in(profile, &checked_rel(&o.rel)?)?;
+            write_profile_file(profile, &o.rel, bytes)?;
+        }
     }
     ledger.files.retain(|l| !f.added.contains(&l.rel));
     for l in &mut ledger.files {
@@ -283,11 +333,11 @@ fn open_installed(
 /// what is kept is always the integration's own copy.
 ///
 /// Refused: `foundation-refused{reason}` (`community`, `not-declared`, `another-foundation`,
-/// `version`, `loader`, `capabilities`, `layout`; `changed` with the `file` of the profile that is no longer what
-/// the integration's release has, or that nobody recorded; `unrecorded` when an older launcher
-/// rewrote the ledger over a placed one), `anti-cheat`, `game-running`, `not-installed`. After any
-/// of them the profile is as it was, but for a foundation placed before, which `layout`, `changed`
-/// and a write that fails leave replaced by the integration's own copy.
+/// `version`, `loader`, `capabilities`, `layout`; `changed` with the `file` of the profile that is
+/// no longer what the integration's release has, or that nobody recorded; `unrecorded` when an
+/// older launcher rewrote the ledger over a placed one), `anti-cheat`, `game-running`, `not-installed`. After any
+/// of them the profile is as it was, but for a foundation placed before, which `changed` and a
+/// write that fails leave replaced by the integration's own copy.
 pub fn place_foundation(
     profile_dir: &Path,
     game: &GameTarget,
@@ -310,23 +360,16 @@ pub fn place_foundation(
         trusted_appid(game)?,
         engines,
     )?;
-    put_own_back(&profile, &mut ledger)?;
-
     let new: BTreeMap<String, &str> = base
         .profile_files
         .iter()
         .map(|f| (f.rel_string(), f.sha256.as_str()))
         .collect();
-    let folders: BTreeSet<String> = new.keys().map(|r| parent(r)).collect();
-    // A file of the integration in a folder of the foundation, which this foundation does not have:
-    // the integration's own, or one the foundation dropped and would still load. Not told apart.
-    if let Some(f) = ledger
-        .files
-        .iter()
-        .find(|f| folders.contains(&parent(&f.rel)) && !new.contains_key(&f.rel))
-    {
-        return Err(refused("layout").with("file", f.rel.clone()));
+    if let Some(rel) = left_over(&ledger, &new) {
+        return Err(refused("layout").with("file", rel));
     }
+    put_own_back(&profile, &mut ledger)?;
+
     let changed = |rel: &str| refused("changed").with("file", rel.to_owned());
     let mut own = Vec::new();
     let mut kept = Vec::new();
@@ -341,8 +384,10 @@ pub fn place_foundation(
                     if read_profile_file(&profile, &kept_at(rel))?.is_some_and(|k| k != bytes) {
                         return Err(refused("unrecorded").with("file", rel.clone()));
                     }
-                    own.push(f.clone());
-                    kept.push((kept_at(rel), bytes));
+                    if f.sha256 != new[rel] {
+                        own.push(f.clone());
+                        kept.push((kept_at(rel), bytes));
+                    }
                 }
                 _ => return Err(changed(rel)),
             },
@@ -368,6 +413,11 @@ pub fn place_foundation(
             sha256: new[rel].to_owned(),
         });
     }
+    let replaced: BTreeSet<String> = own
+        .iter()
+        .map(|f| f.rel.clone())
+        .chain(added.iter().cloned())
+        .collect();
     ledger.state = LedgerState::Installing;
     ledger.foundation = Some(LedgerFoundation {
         id: base.manifest().integration.id.clone(),
@@ -382,7 +432,10 @@ pub fn place_foundation(
     let placed = (|| -> Result<()> {
         let mut ar = base.archive()?;
         for f in &base.profile_files {
-            write_profile_file(&profile, &f.rel_string(), &base.read(&mut ar, f)?)?;
+            let rel = f.rel_string();
+            if replaced.contains(&rel) {
+                write_profile_file(&profile, &rel, &base.read(&mut ar, f)?)?;
+            }
         }
         Ok(())
     })();

@@ -191,6 +191,8 @@ fn only_a_foundation_the_integration_asks_for_is_placed() {
     let plugins = [("BepInEx/plugins/Astra/Astra.Unity.dll", "x")];
     let needs_more = package(&manifest("astra.base", "0.12.0", setting), &plugins);
     assert_eq!(w.reason(&needs_more), "loader");
+    let env = manifest("astra.base", "0.12.0", "\n[launch.env]\nNEW = \"1\"\n");
+    assert_eq!(w.reason(&package(&env, &plugins)), "loader");
 
     let w = World::new(&integration(""));
     assert_eq!(w.reason(&base("0.12.0")), "not-declared");
@@ -264,6 +266,47 @@ fn a_file_that_is_not_as_installed_is_never_replaced() {
         ],
     ));
     assert_eq!(w.reason(&base("0.12.0")), "layout");
+
+    // In a folder below the foundation's too, and one placed before stays where it is.
+    let old = "BepInEx/plugins/Astra/parts/Astra.Old.dll";
+    let with_parts = |version: &str| {
+        package(
+            &manifest("astra.base", version, ""),
+            &[
+                ("BepInEx/plugins/Astra/Astra.Unity.dll", version),
+                (old, "x"),
+            ],
+        )
+    };
+    let w = World::new(&package(
+        &manifest("astra.somegame", "1.0.0", CLAIM),
+        &[
+            ("BepInEx/plugins/Astra/Astra.Unity.dll", "foundation 0.11.7"),
+            (old, "in both"),
+        ],
+    ));
+    assert!(w.place(&with_parts("0.12.0")).unwrap());
+    assert_eq!(w.reason(&base("0.12.1")), "layout");
+    assert_eq!(w.dll(), "0.12.0");
+}
+
+/// A file that cannot be replaced (another program holds it, the folder is read only) leaves the
+/// integration on its own copy, playable: the way back does not write that file either.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_written_leaves_the_own_copy_playable() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new(&integration(CLAIM));
+    let before = tree(&w.profile());
+    let folder = w.profile().join("BepInEx/plugins/Astra");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let e = w.place(&base("0.12.0")).unwrap_err();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_ne!(e.code, codes::FOUNDATION_REFUSED, "{e:?}");
+    assert_eq!(w.dll(), "foundation 0.11.7");
+    let l = installed(&w.profile()).unwrap().unwrap();
+    assert_eq!((l.state, l.foundation), (LedgerState::Installed, None));
+    assert_eq!(tree(&w.profile()), before);
 }
 
 #[test]
