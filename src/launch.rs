@@ -859,6 +859,8 @@ pub fn prepare_launch_with(
     let Some(mut ledger) = ledger::read(&profile)? else {
         return Err(LauncherError::new(codes::NOT_INSTALLED));
     };
+    // Before anything is judged: a newer foundation that was only half placed gives way.
+    crate::foundation::heal(&profile, &mut ledger)?;
     match ledger.state {
         LedgerState::Installed => {}
         LedgerState::Installing => {

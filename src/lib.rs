@@ -36,6 +36,7 @@ mod error;
 mod fetch;
 pub mod flatpak;
 mod former;
+mod foundation;
 mod game;
 mod game_dirs;
 mod game_folders;
@@ -85,6 +86,10 @@ pub use flatpak::{
     STEAM_FLATPAK_APP,
 };
 pub use former::FormerKind;
+pub use foundation::{
+    LedgerFoundation, foundation_claim, foundation_version_fits, place_foundation,
+    restore_own_foundation,
+};
 pub use game::{
     GameTarget, Platform, RunnerKind, STEAM_DEFAULT_BRANCH, STEAM_UPDATE_STATES, WineRunner,
     proton_prefix_for, steam_app_branches, steam_app_state, steam_appid_of_dir,
