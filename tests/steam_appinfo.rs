@@ -10,10 +10,11 @@ mod common;
 use std::path::Path;
 
 use astra_game_launcher::{
-    ANTI_CHEAT_SIGNATURES, Accept, Ctx, ONLINE_CATEGORIES, Platform, VAC_CATEGORY,
-    VALVE_ANTI_CHEAT, appinfo_in, codes, games_of, install, installed, launch_executable,
-    launch_programs, online_codes, online_game, plan_install, prepare_launch, store_categories,
-    store_categories_of, uninstall, vac_verdict, valve_anti_cheat, valve_anti_cheat_of,
+    ANTI_CHEAT_SIGNATURES, Accept, CatalogueTrouble, Ctx, ONLINE_CATEGORIES, Platform,
+    VAC_CATEGORY, VALVE_ANTI_CHEAT, appinfo_in, catalogue_trouble, codes, games_of, install,
+    installed, launch_executable, launch_programs, online_codes, online_game, plan_install,
+    prepare_launch, store_categories, store_categories_of, uninstall, vac_verdict,
+    valve_anti_cheat, valve_anti_cheat_of,
 };
 use common::*;
 use sha2::Digest;
@@ -745,6 +746,53 @@ fn valve_anti_cheat_is_category_8_and_unknown_is_never_no() {
     assert_eq!(
         valve_anti_cheat(Path::new("/nonexistent/appinfo.vdf"), VAC),
         None
+    );
+}
+
+/// A catalogue that answers for no app says why, in both layouts, and one that merely lacks the
+/// apps asked for is no trouble. Mutation: `return None` at the first shard, readable or not.
+#[test]
+fn a_catalogue_that_cannot_be_read_says_why() {
+    let why = |path: &Path| catalogue_trouble(path);
+    let single = Tmp::new("trouble-single");
+    let path = single.join("appinfo.vdf");
+    assert_eq!(why(&path), Some(CatalogueTrouble::Missing));
+    for magic in [V28, V29] {
+        std::fs::write(&path, standard(magic).0).unwrap();
+        assert_eq!(why(&path), None, "{magic:#x}");
+    }
+    std::fs::write(&path, standard(V42 + 1).0).unwrap();
+    assert_eq!(why(&path), Some(CatalogueTrouble::UnknownFormat(V42 + 1)));
+    for cut in [0, 3, 9] {
+        std::fs::write(&path, &standard(V29).0[..cut]).unwrap();
+        assert_eq!(why(&path), Some(CatalogueTrouble::Damaged), "{cut} bytes");
+    }
+
+    let steam = Tmp::new("trouble-shards");
+    let path = shards(steam.path(), &[(APP, shard(APP), app(APP, None))]);
+    assert_eq!(why(&path), None);
+    let dir = steam.path().join("appcache").join("appinfo");
+    let each = |change: &dyn Fn(&mut Vec<u8>)| {
+        for shard in std::fs::read_dir(&dir).unwrap() {
+            let shard = shard.unwrap().path();
+            let mut bytes = std::fs::read(&shard).unwrap();
+            change(&mut bytes);
+            std::fs::write(&shard, bytes).unwrap();
+        }
+    };
+    let whole = std::fs::read(dir.join("appinfo_07.vdf")).unwrap();
+    each(&|bytes| bytes[40] ^= 1);
+    assert_eq!(why(&path), Some(CatalogueTrouble::Damaged));
+    std::fs::write(dir.join("appinfo_07.vdf"), &whole).unwrap();
+    assert_eq!(why(&path), None, "one good shard is a catalogue");
+    each(&|bytes| bytes[..4].copy_from_slice(&(V42 + 1).to_le_bytes()));
+    assert_eq!(why(&path), Some(CatalogueTrouble::UnknownFormat(V42 + 1)));
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(
+        why(&path),
+        Some(CatalogueTrouble::Missing),
+        "an empty folder"
     );
 }
 
